@@ -43,6 +43,9 @@ html, body {
 .list.bio { -webkit-mask-image: linear-gradient(transparent, #000 50px, #000 88%, transparent); mask-image: linear-gradient(transparent, #000 50px, #000 88%, transparent); }
 .bio-in p { margin: 0 0 30px; font-size: 38px; line-height: 1.45; font-weight: 400; color: rgba(255,255,255,.88); text-shadow: 0 2px 8px rgba(0,0,0,.8); }
 .bio-in p:first-child { font-size: 46px; line-height: 1.35; color: var(--fg); }
+/* a movie's theme video behind its info screen (dimmed so the text stays readable; fades in over the picture) */
+#bg video.theme-video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; opacity: 0; filter: brightness(.55); transition: opacity 1200ms ease; }
+#bg video.theme-video.on { opacity: 1; }
 #bg .shade { position: absolute; inset: 0; background: linear-gradient(90deg, rgba(0,0,0,.72), rgba(0,0,0,.2) 65%, rgba(0,0,0,.45)); }
 #pages, .page { position: absolute; inset: 0; }
 #clock { position: absolute; right: 96px; top: 44px; font-size: 30px; font-weight: 400; color: var(--sub); z-index: 5; }

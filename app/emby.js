@@ -473,6 +473,17 @@ window.Emby = (() => {
     // tv
     shows: async () => (await items({ IncludeItemTypes: "Series", SortBy: "SortName" })).map(mapVideo),
     newEpisodes: async (n = 30) => list(await req(`/Users/${s.userId}/Items/Latest?` + Q({ IncludeItemTypes: "Episode", Limit: n, Fields: FIELDS, EnableUserData: true, GroupItems: true }))).map(mapVideo),
+    // a movie's theme video and theme song (downloaded by Emby's theme plugins), as addresses to play; null when none
+    themeMedia: async id => {
+      // (not inherited: a theme sitting at the top of the movies folder belongs to no movie in particular)
+      const r = await req(`/Items/${id}/ThemeMedia?` + Q({ UserId: s.userId, InheritFromParent: false }));
+      const first = x => (x && x.Items && x.Items[0]) || null;
+      const v = first(r && r.ThemeVideosResult), a = first(r && r.ThemeSongsResult);
+      return {
+        video: v ? `${s.server}/emby/Videos/${v.Id}/stream?` + Q({ Static: true, api_key: s.token }) : null,
+        song: a ? `${s.server}/emby/Audio/${a.Id}/stream?` + Q({ Static: true, api_key: s.token }) : null,
+      };
+    },
     // cast & crew of a movie or episode (an episode: its guest stars, then the show's regular cast)
     people: async v => {
       const get = id => req(`/Users/${s.userId}/Items/${id}?` + Q({ Fields: "People" })).then(i => (i && i.People) || [], () => []);

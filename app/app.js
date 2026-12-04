@@ -100,7 +100,8 @@ const IDLE_KINDS = [["movies", "movies"], ["shows", "tv shows"], ["guide", "tv g
 const Prefs = {
   DEFAULTS: { npHide: 5, npArt: "hide", liveHide: 5, osdHide: 5, guideOk: "info", musicVol: 100, saver: 60, pip: "four", cc: false, ytcc: false, ytOpen: "native", fps: "on", npAnim: "zoom", saverLook: "zune", idleSaver: 5, idleLook: "backdrops",
     idle_movies: true, idle_shows: true, idle_guide: true, idle_recordings: true, idle_music: true, idle_photos: false, guideNums: "on",
-    chHidden: [], chFav: [], guideSpan: 3, lastCh: true, startup: "home", clock: "12", textSize: "normal", nextEp: 10, skipBack: 10, skipFwd: 30 },
+    chHidden: [], chFav: [], guideSpan: 3, lastCh: true, startup: "home", clock: "12", textSize: "normal", nextEp: 10, skipBack: 10, skipFwd: 30,
+    themes: "video", themeVol: 30 },
   load() { try { return { ...this.DEFAULTS, ...(JSON.parse(localStorage.getItem("mc.prefs")) || {}) }; } catch { return { ...this.DEFAULTS }; } },
   get(k) { return this.load()[k]; },
   set(k, v) { try { localStorage.setItem("mc.prefs", JSON.stringify({ ...this.load(), [k]: v })); } catch {} },
@@ -306,6 +307,8 @@ const Volume = {
     if (this.video) this.video.volume = v;
     document.querySelectorAll(".vod-video").forEach(m => { m.volume = v; }); // a movie playing
     if (window.__ytPlayer) try { window.__ytPlayer.setVolume(Math.round(v * 100)); } catch {} // a youtube video
+    // a movie's theme on its info screen: quieter, by settings → playback → theme volume (not while it fades)
+    document.querySelectorAll(".theme-media").forEach(m => { if (!m.dataset.fading) m.volume = v * Prefs.get("themeVol") / 100; });
   },
   set(n) { this.level = Math.round(clamp(Number(n) || 0, 0, 100)); this.muted = false; this.apply(); return this.level; },
 };
@@ -369,7 +372,7 @@ let busy = false;
 const top = () => stack[stack.length - 1];
 
 class Page {
-  mount() { this.el = this.render(); this.el.classList.add("page"); $pages.append(this.el); this.mounted(); }
+  mount() { this.el = this.render(); this.el.classList.add("page"); $pages.append(this.el); this.mounted(); ThemeMedia.follow(this); }
   unmount() { this.el.remove(); this.el = null; }
   mounted() {}
   // .z = giant title, .zs = small header line under it, .t = items (turnstile), .flip = covers
@@ -2433,9 +2436,11 @@ class VideoPage extends Page {
     return r;
   }
   castBtn() { const b = el("div", "btn", "cast &amp; crew"); b.dataset.id = "cast"; return b; }
+  get themeFor() { return this.v.id; } // the movie's theme keeps playing on this page
   // cast & crew comes from Emby after the page opens; the button slides in once there's someone to show
   mounted() {
     const v = this.v;
+    ThemeMedia.start(this); // the movie's theme video or song, if it has one
     if (v.people !== undefined || !v.emby || v.home || !Emby.connected) return;
     v.people = null; // (asking)
     Emby.people(v).then(list => { v.people = list; }, () => { v.people = undefined; }).then(() => {
@@ -2489,6 +2494,7 @@ class CastPage extends Page {
     return r;
   }
   bg() { return { src: this.v.backdrop || this.v.img || null, opacity: 0.3 }; }
+  get themeFor() { return this.v.id; } // the movie's theme keeps playing here
   key(k) {
     if (k === "up" || k === "down") { this.grid.move(k === "up" ? -1 : 1); this.f = this.grid.index; return true; }
     if (k === "left" || k === "right") { this.grid.moveX(k === "left" ? -1 : 1); this.f = this.grid.index; return true; }
@@ -2496,12 +2502,14 @@ class CastPage extends Page {
       const p = this.grid.item;
       if (!p || !p.id) return true;
       const from = this.v.type === "Episode" ? this.v.seriesId : this.v.id;
-      go(new ListPage({
+      const person = new ListPage({
         section: this.titleKey, title: p.name,
         sub: d => d.length ? `${d.length} more in your library` : "nothing else in your library",
         load: () => Emby.personTitles(p.id).then(l => l.filter(x => x.id !== from && x.id !== this.v.id)),
         view: posterGrid, open: openItem,
-      }));
+      });
+      person.themeFor = this.v.id; // still "inside" the movie we came from: its theme keeps going
+      go(person);
       return true;
     }
     return false;
@@ -2732,10 +2740,10 @@ class GuidePage extends PivotPage {
     this.timeX.style.transform = this.gridX.style.transform = x;
     this.chY.style.transform = this.gridY.style.transform = y;
   }
-  key(k) {
+  key(k, repeat) {
     if (this.pv === 0 && this.zone === "list") {
       if (k === "up" && (!this.channels || !this.channels.length || this.ci === 0)) { this.zone = "head"; this.paintZone(); return true; }
-      return this.gridKey(k);
+      return this.gridKey(k, repeat);
     }
     return super.key(k);
   }
@@ -2746,17 +2754,21 @@ class GuidePage extends PivotPage {
     else if (t >= this.t0 + G.span - HALF) this.t0 = Math.floor(t / HALF) * HALF - HALF;
     this.t0 = clamp(this.t0, this.T0, max);
   }
-  gridKey(k) {
+  gridKey(k, repeat) {
     if (!this.channels || !this.channels.length) return false;
     const ch = this.channels[this.ci], ps = this.progs.get(ch.id) || [], cur = this.progAt(ch, this.ft);
+    // ← on what's on now: up to the tabs (guide · movies · shows · sports), like ↑ from the top channel.
+    // Only on a fresh press, so holding ← to scroll back through time stops at now.
+    const toTabs = () => { if (!repeat) { this.zone = "head"; this.paintZone(); } return true; };
     if (k === "left" || k === "right") {
       const d = k === "right" ? 1 : -1;
       if (ps.length && cur) {
         const n = ps[ps.indexOf(cur) + d];
-        if (!n || n.start >= this.T0 + G.ahead || n.end <= this.T0) return true;
+        if (!n || n.start >= this.T0 + G.ahead || n.end <= this.T0) return d < 0 ? toTabs() : true;
         this.ft = Math.max(n.start, this.T0);
         this.showTime(d > 0 ? this.ft : Math.max(n.start, this.T0));
       } else {
+        if (d < 0 && this.ft <= this.T0) return toTabs();
         this.ft = clamp(this.ft + d * HALF, this.T0, this.T0 + G.ahead - 1);
         this.showTime(this.ft);
       }
@@ -3451,42 +3463,11 @@ const Dual = {
   },
   renderPick(focus) {
     const box = this.box(); if (!box) return;
-    const now = Date.now(), g = Live.guide;
-    const row = (ch, i) => {
-      const p = g && g.progs && g.progs.has(ch.id) ? g.progAt(ch, now) : null;
-      const on = p && p.start <= now && p.end > now ? p.title : "";
-      const shown = this.showing(i) >= 0;
-      return el("div", "r-dual" + (shown ? " main" : ""),
-        `<span class="n">${esc(ch.number)}</span><div class="tx"><div class="t1 caps">${esc(ch.name)}</div><div class="t2 sc">${shown ? "already showing" : esc(on)}</div></div>`);
-    };
-    this.list = List({ items: this.chans, itemH: 96, height: 672, row, focus });
-    const pickEl = el("div", "lv-pick");
-    pickEl.append(el("div", "lv-pick-h sc", "add a channel"), this.list.el);
+    const panel = channelPanel("add a channel", this.chans, focus, i => this.showing(i) >= 0 ? "already showing" : "");
+    this.list = panel.list;
     box.querySelector(".lv-pick")?.remove();
-    box.append(pickEl);
-    slideIn([pickEl], -1, { dist: 120, dur: 420 });
-    this.fillPick(pickEl);
-  },
-  // the guide only has listings for the channels it has shown, so fetch what's on for the rest and fill in their lines
-  fillPick(pickEl) {
-    const g = Live.guide; if (!g || !g.progs || !Emby.connected) return;
-    const now = Date.now(), rows = pickEl.querySelectorAll(".list-inner > .row");
-    const need = this.chans.filter(ch => !g.progs.has(ch.id));
-    for (let i = 0; i < need.length; i += 40) {
-      const ids = need.slice(i, i + 40).map(ch => ch.id);
-      ids.forEach(id => g.progs.set(id, []));
-      const from = g.T0 != null ? g.T0 : now - 4 * HOUR;
-      Emby.programs(ids, from, from + G.ahead).catch(() => []).then(list => {
-        list.forEach(p => { const ps = g.progs.get(p.channelId); if (ps) ps.push(p); });
-        ids.forEach(id => g.progs.get(id).sort((a, b) => a.start - b.start));
-        if (!pickEl.isConnected) return;
-        this.chans.forEach((ch, k) => {
-          if (!ids.includes(ch.id) || this.showing(k) >= 0) return;
-          const p = g.progAt(ch, now), t2 = rows[k] && rows[k].querySelector(".t2");
-          if (t2 && p && p.start <= now && p.end > now) t2.textContent = p.title;
-        });
-      });
-    }
+    box.append(panel.el);
+    slideIn([panel.el], -1, { dist: 120, dur: 420 });
   },
   closePick() {
     const pickEl = this.box()?.querySelector(".lv-pick");
@@ -3680,6 +3661,45 @@ const Dual = {
     return true;
   },
 };
+// A dark channel list panel over the picture (picture in picture's "add a channel", live tv's mini guide):
+// number, name and what's on now. note(i) puts a word in place of the show (and marks the row), main(i) only marks it.
+// The guide only has listings for the channels it has shown, so what's on for the rest is fetched and filled in.
+function channelPanel(heading, chans, focus, note = () => "", main = () => false) {
+  const g = Live.guide, now = Date.now();
+  const onNow = ch => {
+    const p = g && g.progs && g.progs.has(ch.id) ? g.progAt(ch, now) : null;
+    return p && p.start <= now && p.end > now ? p.title : "";
+  };
+  const row = (ch, i) => {
+    const w = note(i);
+    return el("div", "r-dual" + (w || main(i) ? " main" : ""),
+      `<span class="n">${esc(ch.number)}</span><div class="tx"><div class="t1 caps">${esc(ch.name)}</div><div class="t2 sc">${esc(w || onNow(ch))}</div></div>`);
+  };
+  const list = List({ items: chans, itemH: 96, height: 672, row, focus });
+  const panel = el("div", "lv-pick");
+  panel.append(el("div", "lv-pick-h sc", heading), list.el);
+  if (g && g.progs && Emby.connected) {
+    const rows = panel.querySelectorAll(".list-inner > .row");
+    const need = chans.filter(ch => !g.progs.has(ch.id));
+    for (let i = 0; i < need.length; i += 40) {
+      const ids = need.slice(i, i + 40).map(ch => ch.id);
+      ids.forEach(id => g.progs.set(id, []));
+      const from = g.T0 != null ? g.T0 : now - 4 * HOUR;
+      Emby.programs(ids, from, from + G.ahead).catch(() => []).then(got => {
+        got.forEach(p => { const ps = g.progs.get(p.channelId); if (ps) ps.push(p); });
+        ids.forEach(id => g.progs.get(id).sort((a, b) => a.start - b.start));
+        if (!panel.isConnected) return;
+        chans.forEach((ch, k) => {
+          if (!ids.includes(ch.id) || note(k)) return;
+          const t2 = rows[k] && rows[k].querySelector(".t2");
+          if (t2) t2.textContent = onNow(ch);
+        });
+      });
+    }
+  }
+  return { el: panel, list };
+}
+
 // (voice) find a channel by number or name in the channel list the tv is using
 function dualChannelIndex(q) {
   const chans = (Live.guide && Live.guide.channels) || [];
@@ -3800,7 +3820,7 @@ class LivePage extends Page {
       if (Live.video.paused) this.pauseGlyph(true);
     } else Live.tune(this.guide, this.i);
   }
-  unmount() { Dual.close(); clearTimeout(this.osdTimer); clearTimeout(this.peekTimer); clearInterval(this.tickTimer); super.unmount(); }
+  unmount() { Dual.close(); this.mini = null; clearTimeout(this.miniTimer); clearTimeout(this.osdTimer); clearTimeout(this.peekTimer); clearInterval(this.tickTimer); super.unmount(); }
   enter() { return done(this.el.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 450, easing: "ease-out" })); }
   leave() {
     // the picture keeps playing; put the guide's highlight on the channel we were watching
@@ -4050,7 +4070,35 @@ class LivePage extends Page {
     if (k === "next" || k === "prev") { this.changeChannel(k === "next" ? 1 : -1); return true; }
     return false;
   }
+  // ----- mini guide: hold OK while watching, and the channel list slides in from the left -----
+  wantsLongOk() { return this.constructor === LivePage && !Dual.on && !Dual.asking; } // (the input code waits to see if OK is held)
+  openMini() {
+    const box = this.q(".lv-dual"); if (!box || this.guide.channels.length < 2) return;
+    if (this.mode !== "hidden") this.setMode("hidden");
+    const panel = channelPanel("guide", this.guide.channels, this.i, () => "", i => i === this.i);
+    this.mini = panel.list;
+    box.querySelector(".lv-pick")?.remove();
+    box.append(panel.el);
+    slideIn([panel.el], -1, { dist: 120, dur: 420 });
+    this.armMini();
+  }
+  armMini() { clearTimeout(this.miniTimer); this.miniTimer = setTimeout(() => this.closeMini(), 20e3); } // tucks itself away when left alone
+  closeMini() {
+    clearTimeout(this.miniTimer);
+    if (!this.mini) return;
+    this.mini = null;
+    const p = this.el && this.q(".lv-dual .lv-pick");
+    if (p) slideOut([p], -1, { dist: 120, dur: 240 }).then(() => p.remove());
+  }
+  miniKey(k) {
+    if (k === "up" || k === "down") { this.mini.move(k === "up" ? -1 : 1); this.armMini(); }
+    else if (k === "ok") { const j = this.mini.index; this.closeMini(); if (j !== this.i) this.changeChannel(j - this.i); }
+    else if (k === "back" || k === "left") this.closeMini();
+    return true;
+  }
   key(k) {
+    if (k === "longok") { if (this.wantsLongOk()) this.mini ? this.closeMini() : this.openMini(); return true; }
+    if (this.mini) return this.miniKey(k);
     if (Dual.on || Dual.asking) return Dual.key(k); // picture in picture has its own keys
     if (k === "back") {
       if (this.infoOpen()) { this.q(".lv-osd").classList.remove("info"); this.arm("osdHide"); return true; } // Back folds the info away
@@ -4354,6 +4402,64 @@ const BgVod = {
   },
 };
 
+/* ============ a movie's theme on its info screen ============
+   Emby's theme plugins save a theme video (backdrops\theme.mp4) and/or a theme song (theme.mp3) in the
+   movie's folder. Settings → playback → movie themes: the video (with its sound) behind the info screen,
+   or the song when there's no video; song only; or off. It plays at the theme volume (30% to start),
+   fades in, and fades out when the movie starts or you leave. Never over music, tv or a movie already
+   playing behind the menus. */
+const ThemeMedia = {
+  el: null, id: null, // id: the movie whose theme this is
+  level() { return (Volume.muted ? 0 : Volume.level / 100) * Number(Prefs.get("themeVol")) / 100; },
+  busy() { return Player.playing || Live.active || BgVod.active; },
+  // every page that opens: the movie's info, cast & crew, and a person's page reached from it keep the theme going
+  follow(page) { if (this.id && (!page || page.themeFor !== this.id)) this.stop(); },
+  async start(page) {
+    const v = page.v, mode = Prefs.get("themes");
+    if (this.id === v.id) return; // back from cast & crew: it's still playing
+    if (mode === "off" || !Emby.connected || !v.emby || v.type !== "Movie" || v.rec || v.home || this.busy()) return;
+    this.stop(true);
+    this.id = v.id;
+    let t;
+    try { t = await Emby.themeMedia(v.id); } catch { if (this.id === v.id) this.id = null; return; }
+    if (this.id !== v.id) return; // left meanwhile
+    if (!top() || top().themeFor !== v.id || this.busy()) { this.id = null; return; }
+    const isVideo = mode !== "song" && !!t.video, src = isVideo ? t.video : t.song;
+    if (!src) return;
+    const m = document.createElement(isVideo ? "video" : "audio");
+    m.className = "theme-media" + (isVideo ? " theme-video" : "");
+    m.loop = true; m.volume = 0; m.dataset.fading = "1";
+    if (isVideo) { m.playsInline = true; m.muted = false; $bgImg.after(m); } // under the shade, over the picture
+    else { m.hidden = true; document.body.append(m); } // (on the page, so volume changes reach it)
+    m.onerror = () => { if (this.el === m) this.stop(true); }; // a format this pc can't play: the usual picture stays
+    m.src = src;
+    this.el = m;
+    try { await m.play(); } catch { if (this.el === m) this.stop(true); return; }
+    if (this.el !== m) return;
+    if (isVideo) m.classList.add("on"); // fades in (css)
+    this.fade(m, this.level(), 1500, () => { delete m.dataset.fading; });
+  },
+  fade(m, to, ms, done) {
+    clearInterval(m._fade);
+    const from = m.volume, t0 = performance.now();
+    m.dataset.fading = "1";
+    m._fade = setInterval(() => {
+      const k = Math.min(1, (performance.now() - t0) / ms);
+      m.volume = clamp(from + (to - from) * k, 0, 1);
+      if (k >= 1) { clearInterval(m._fade); if (done) done(); }
+    }, 40);
+  },
+  // quick fade out, then gone (now = at once)
+  stop(now = false) {
+    const m = this.el; this.el = null; this.id = null;
+    if (!m) return;
+    const end = () => { clearInterval(m._fade); m.pause(); m.removeAttribute("src"); m.load(); m.remove(); };
+    if (now) return end();
+    m.classList.remove("on");
+    this.fade(m, 0, 450, end);
+  },
+};
+
 /* ============ watching a youtube video ============
    YouTube's own embedded player, full screen, with its controls hidden and the app's Zune-style ones
    on top (same keys as movies). It picks up where you left off, and remembers your place. Videos
@@ -4612,6 +4718,9 @@ const SETTINGS_TABS = [
       { label: "next episode plays", values: () => [[0, "off"], [5, "after 5 seconds"], [10, "after 10 seconds"], [20, "after 20 seconds"]], get: () => Number(Prefs.get("nextEp")), set: v => Prefs.set("nextEp", v) },
       { label: "sleep timer", values: () => Sleep.values(), get: () => Sleep.mins, set: v => Sleep.set(v) },
       { label: "music volume", values: () => [100, 80, 60, 40].map(n => [n, `${n}%`]), get: () => Prefs.get("musicVol"), set: v => { Prefs.set("musicVol", v); Volume.apply(); } },
+      // a movie's theme video (or song) on its info screen, from Emby's theme plugins
+      { label: "movie themes", values: () => [["video", "video, or song if no video"], ["song", "song only"], ["off", "off"]], get: () => Prefs.get("themes"), set: v => { Prefs.set("themes", v); if (v === "off") ThemeMedia.stop(); } },
+      { label: "theme volume", values: () => [10, 20, 30, 40, 50, 60, 70, 80, 90, 100].map(n => [n, `${n}%`]), get: () => Number(Prefs.get("themeVol")), set: v => { Prefs.set("themeVol", v); Volume.apply(); } },
       ...(NATIVE ? [{ // the Shield switches the TV to the film's frame rate (no judder on 24p films)
         label: "match frame rate", values: () => [["on", "on (movies & shows)"], ["off", "off"]],
         get: () => Prefs.get("fps"), set: v => { Prefs.set("fps", v); NATIVE.matchFrameRate(v !== "off"); },
@@ -5409,8 +5518,21 @@ addEventListener("keydown", e => {
   const k = KEYS[e.key];
   if (!k) return;
   e.preventDefault();
+  // OK on a screen that has a hold action: wait to see whether it's a tap (acts on release) or a hold
+  if (k === "ok" && (hold.timer || hold.fired)) return; // still held
+  if (k === "ok" && !busy && top().wantsLongOk && top().wantsLongOk()) {
+    hold.timer = setTimeout(() => { hold.timer = null; hold.fired = true; handle("longok", false); }, HOLD_MS);
+    return;
+  }
   if (busy) { pending = k; return; } // remember one press made mid-transition
   handle(k, e.repeat);
+});
+const HOLD_MS = 550;
+const hold = { timer: null, fired: false };
+addEventListener("keyup", e => {
+  if (KEYS[e.key] !== "ok") return;
+  if (hold.timer) { clearTimeout(hold.timer); hold.timer = null; if (busy) pending = "ok"; else handle("ok", false); } // a tap
+  hold.fired = false;
 });
 function handle(k, repeat) {
   if (k === "play" && top().playKey && top().playKey()) return; // e.g. pause live tv instead of music
