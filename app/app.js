@@ -1275,9 +1275,19 @@ class PivotPage extends Page {
     if (this.subtitle) root.append(el("div", "pv-sub zs", esc(this.subtitle)));
     root.append(this.body);
     this.renderStrip(this.order(this.pv), this.pv);
-    this.body.append(this.makeList().el);
+    this.body.append((this.reuseList() || this.makeList()).el);
     this.paintZone();
     return root;
+  }
+  // Back to a page that keeps its list (keepList): the covers built last time go straight back in, instead of
+  // hundreds being rebuilt before the screen can zoom back (the tv guide's movies / shows / sports).
+  // A list whose data has reloaded (recordings changed) is built fresh.
+  reuseList() {
+    const L = this.list, s = this.sections[this.pv];
+    if (!this.keepList || !L || L.message || L.data !== s.data || !s.data) return null;
+    L.el.getAnimations({ subtree: true }).forEach(a => a.cancel()); // what the screen did on its way out
+    [L.el, ...qa(L.el, ".list")].forEach(l => { l.style.overflow = l.style.clipPath = ""; }); // (the dock move unclips lists)
+    return L;
   }
   bg() { const b = this.list && this.list.bg && this.list.bg(); return b || this.bgInfo || super.bg(); }
   order(start) { return this.sections.map((_, i) => (start + i) % this.sections.length); }
@@ -1313,6 +1323,7 @@ class PivotPage extends Page {
       s.shown = s.data;
       this.list = s.view(s.data, this.focus[s.name] || 0);
     }
+    this.list.data = s.data; // (what it was built from: see reuseList)
     return this.list;
   }
 
@@ -2563,6 +2574,7 @@ class GuidePage extends PivotPage {
       { name: "sports", load: () => this.upcoming("sports"), views: { key: "tvsports", kind: "tvsport", sort: true }, open, empty: "no sports in the guide this week" },
     ];
     this.zone = "list"; // the guide opens on the channel grid, ready to move around (↑ from the top channel: the tabs)
+    this.keepList = true; // back from a show: the same list goes back in (PivotPage.reuseList), no rebuilding
     this.ci = 0; this.top = 0; this.channels = undefined; this.progs = new Map(); this.pending = new Set();
     const now = Date.now();
     this.T0 = Math.floor(now / HALF) * HALF;   // the guide starts at the current half hour…
