@@ -3299,9 +3299,10 @@ function playStream(v, info) {
   return null;
 }
 
-/* ============ picture in picture: one big picture + up to three small ones ============
-   The pip button in the player controls (or "add <channel>" by voice) shrinks the picture into the
-   big spot on the left and opens the channel list; the pick plays in a small window on the right.
+/* ============ picture in picture: two side by side, then one big picture + up to three small ones ============
+   The pip button in the player controls (or "add <channel>" by voice) shrinks the picture to the right
+   half and opens the channel list; the pick plays on the left. A third or fourth channel (↓ to "+ add a
+   channel" under the two, the pip button again, or voice) turns it into one big picture + small ones.
    - arrows move a white frame between the pictures; you hear the framed one
    - Enter: a small picture swaps into the big spot · the big one goes back to full screen alone
      · the empty "+ add" spot opens the channel list again
@@ -3312,9 +3313,10 @@ function playStream(v, info) {
    windows forced Emby to convert channels it otherwise just passes along (H.264 from Frndly / Philo),
    which made a third and fourth picture overload it; Edge shrinks the pictures itself instead. */
 const PIP_LIGHT = false; // (the reduced-stream machinery stays, switched off)
-// Two looks, picked each time from the pip button (the last one picked is offered first, and voice uses it):
-// "four": one big picture on the left (1440×810) + up to three small ones stacked on the right (480×270)
-// "two":  the old Zune hub's side by side — the channel you were watching on the right half, the added one on the left
+// The look follows how many pictures there are:
+// two pictures:     the old Zune hub's side by side — the channel you were watching on the right half, the added one
+//                   on the left, and a "+ add a channel" button underneath (↓ reaches it)
+// three or four:    one big picture on the left (1440×810) + small ones stacked on the right (480×270)
 const SLOTS = {
   four: [
     { x: 0, y: 135, s: 0.75 },                                                                  // big
@@ -3322,8 +3324,12 @@ const SLOTS = {
   ],
   two: [{ x: 960, y: 270, s: 0.5 }, { x: 0, y: 270, s: 0.5 }],
 };
+const ADD_TWO = { x: 735, y: 850, w: 450, h: 90 }; // side by side's "+ add a channel" button, under the pictures
 const slotOf = k => (SLOTS[Dual.look] || SLOTS.four)[k];
-const slotBox = k => { const s = slotOf(k); return { x: s.x, y: s.y, w: 1920 * s.s, h: 1080 * s.s }; };
+const slotBox = k => {
+  if (Dual.two && k >= 2) return ADD_TWO;
+  const s = slotOf(k); return { x: s.x, y: s.y, w: 1920 * s.s, h: 1080 * s.s };
+};
 // the big picture, read and written straight through to the live tv engine
 const MAIN = {
   get i() { return Live.i; }, set i(v) { Live.i = v; },
@@ -3355,9 +3361,9 @@ const Dual = {
   page() { const p = top(); return p instanceof LivePage && p.el ? p : null; },
   box() { const p = this.page(); return p ? p.q(".lv-dual") : null; },
   showing(i) { return this.pics().findIndex(p => p.i === i); },
-  look: "four",
+  get look() { return this.smalls.length <= 1 ? "two" : "four"; }, // grows as channels are added (see SLOTS)
   get two() { return this.look === "two"; },
-  get maxSmall() { return SLOTS[this.look].length - 1; },
+  maxSmall: 3, // four pictures at most: more than that overloads Emby
   addSlot() { return this.smalls.length < this.maxSmall ? this.smalls.length + 1 : -1; }, // the "+ add" spot's number, or -1 when all are used
 
   // ----- arranging -----
@@ -3385,11 +3391,11 @@ const Dual = {
     });
     const a = this.addSlot();
     if (a > 0 && this.mode !== "pick") {
-      const b = slotBox(a), add = el("div", "mv-add sc", "+ add a channel");
+      const b = slotBox(a), add = el("div", "mv-add sc" + (this.two ? " btn-add" : ""), "+ add a channel");
       Object.assign(add.style, { left: b.x + "px", top: b.y + "px", width: b.w + "px", height: b.h + "px" });
       ov.append(add);
     }
-    const fr = ov.querySelector(".mv-frame"), fb = slotBox(Math.min(this.f, this.maxSmall));
+    const fr = ov.querySelector(".mv-frame"), fb = slotBox(Math.min(this.f, a > 0 ? a : this.smalls.length));
     Object.assign(fr.style, { transform: `translate(${fb.x}px, ${fb.y}px)`, width: fb.w + "px", height: fb.h + "px" });
     fr.classList.toggle("on", this.mode === "play");
   },
@@ -3407,45 +3413,13 @@ const Dual = {
   },
   status(p, text) { if (p === MAIN) Live.setStatus(text); else p.status = text; this.overlay(); },
 
-  // ----- choosing the look (the pip button, before picture in picture starts) -----
-  asking: false,
-  askLook() {
-    if (!Live.active || !this.page()) return false;
-    if (this.chans.length < 2) { toast("there's only one channel"); return false; }
-    const box = this.box(); if (!box) return false;
-    const looks = [["four", "4", "four pictures", "one big · three small"], ["two", "2", "two pictures", "side by side"]];
-    this.asking = true;
-    this.list = List({ items: looks, itemH: 96, height: 192, focus: Prefs.get("pip") === "two" ? 1 : 0,
-      row: l => el("div", "r-dual", `<span class="n">${l[1]}</span><div class="tx"><div class="t1 caps">${l[2]}</div><div class="t2 sc">${l[3]}</div></div>`) });
-    this.list.looks = looks;
-    const pickEl = el("div", "lv-pick");
-    pickEl.append(el("div", "lv-pick-h sc", "picture in picture"), this.list.el);
-    box.querySelector(".lv-pick")?.remove();
-    box.append(pickEl);
-    slideIn([pickEl], -1, { dist: 120, dur: 420 });
-    this.hint("↑ ↓ choose · enter picks it · back cancels");
-    return true;
-  },
-  lookKey(k) {
-    if (k === "up" || k === "down") this.list.move(k === "up" ? -1 : 1);
-    else if (k === "ok") {
-      Prefs.set("pip", this.list.looks[this.list.index][0]);
-      this.asking = false;
-      this.box()?.querySelector(".lv-pick")?.remove(); // the channel list slides in in its place
-      this.pick();
-    }
-    else if (k === "back") { this.asking = false; this.closePick(); }
-    return true;
-  },
-
   // ----- adding a channel -----
   // the picture shrinks into the big spot and the channel list opens over it
   pick(focus) {
     if (this.mode === "pick" || !Live.active || !this.page()) return false;
     if (this.chans.length < 2) { toast("there's only one channel"); return false; }
-    if (this.addSlot() < 0) { toast(this.two ? "side by side shows two channels — pick a side with enter first" : "all four pictures are in use — close one with back first"); return false; }
+    if (this.addSlot() < 0) { toast("all four pictures are in use — close one with back first"); return false; }
     if (!this.on) {
-      this.look = Prefs.get("pip") === "two" ? "two" : "four"; // the look is chosen when picture in picture starts
       this.on = true; this.f = 0; this.audio = 0;
       MAIN.video.muted = false;
       Live.layer.classList.add("multi");
@@ -3475,19 +3449,20 @@ const Dual = {
   },
   choose(i) {
     if (this.showing(i) >= 0) { toast("that channel is already showing"); return false; }
-    const k = this.addSlot(); if (k < 0) return false;
+    if (this.addSlot() < 0) return false;
     this.closePick();
     this.mode = "play";
     const p = { i, video: newVideo(), hls: null, stream: null, light: PIP_LIGHT && !this.two, status: "", gen: 0 };
     p.video.muted = true;
     p.video.style.opacity = 0; // fades in once its picture actually arrives
-    this.place(p.video, k, true);
+    this.smalls.push(p); // (first, so the look — side by side or one big — counts it)
+    this.place(p.video, this.smalls.length, true);
     Live.layer.insertBefore(p.video, Live.layer.querySelector(".vl-scrim"));
-    this.smalls.push(p);
     this.f = 0;
     this.layout();
+    this.setAudio(this.audio);
     this.open(p, PIP_LIGHT && !this.two);
-    this.hint(this.two ? "← → choose the sound · enter or back keeps that side full screen"
+    this.hint(this.two ? "← → choose the sound · ↓ adds another · enter keeps that side full screen · back closes it"
       : "arrows pick a picture (you hear the framed one) · enter swaps it into the big spot · back closes it");
     return true;
   },
@@ -3600,7 +3575,6 @@ const Dual = {
   // straight away, no animation (tv stopped, or the player screen left): keep the big one
   close() {
     this.dropPending();
-    this.asking = false;
     if (!this.on) { if (MAIN.light && Live.active) setTimeout(() => this.requality(MAIN, false), 300); return; }
     for (const p of this.smalls) { p.gen++; if (p.hls) p.hls.destroy(); if (p.stream) Emby.stopStream(p.stream); p.video.pause(); p.video.remove(); }
     this.smalls = [];
@@ -3623,7 +3597,6 @@ const Dual = {
     if (this.f < n) this.setAudio(this.f); else this.overlay(); // the "+ add" spot has no sound of its own
   },
   key(k) {
-    if (this.asking) return this.lookKey(k);
     if (this.mode === "pick") {
       if (k === "up" || k === "down") this.list.move(k === "up" ? -1 : 1);
       else if (k === "ok") this.choose(this.list.index);
@@ -3631,13 +3604,16 @@ const Dual = {
       return true;
     }
     if (this.mode !== "play") return true; // mid-animation
-    if (this.two) { // the old Zune hub's way: ← → pick the side you hear, Enter or Back keeps that side full screen
+    const n = this.pics().length;
+    if (this.two) { // side by side: ← → pick the side you hear, ↓ the "+ add" button under them
       if (k === "left" || k === "right") { this.f = k === "left" ? 1 : 0; this.setAudio(this.f); }
-      else if (k === "ok" || k === "back") this.exit(this.f);
+      else if (k === "down") { if (this.addSlot() > 0) { this.f = 2; this.overlay(); } }
+      else if (k === "up") { if (this.f >= n) { this.f = this.audio; this.overlay(); } }
+      else if (k === "ok") { if (this.f >= n) this.pick(); else this.exit(this.f); } // that side alone, full screen
+      else if (k === "back") { if (this.f < n) this.remove(this.f); else { this.f = this.audio; this.overlay(); } }
       return true;
     }
     if (["left", "right", "up", "down"].includes(k)) { this.move(k); return true; }
-    const n = this.pics().length;
     if (k === "ok") {
       if (this.f >= n) this.pick();          // the "+ add" spot
       else if (this.f === 0) this.exit();    // the big one alone, full screen
@@ -4034,7 +4010,7 @@ class LivePage extends Page {
       const open = this.q(".lv-osd").classList.toggle("info");
       if (open) clearTimeout(this.osdTimer); else this.arm("osdHide");
     }
-    else if (id === "dual") { this.setMode("hidden"); if (Dual.on) Dual.pick(); else Dual.askLook(); return; }
+    else if (id === "dual") { this.setMode("hidden"); Dual.pick(); return; }
     else if (id === "cc") { CC.set(!CC.on); toast(CC.on ? "captions on" : "captions off"); }
     else if (id === "rec") {
       const p = this.current();
@@ -4071,7 +4047,7 @@ class LivePage extends Page {
     return false;
   }
   // ----- mini guide: hold OK while watching, and the channel list slides in from the left -----
-  wantsLongOk() { return this.constructor === LivePage && !Dual.on && !Dual.asking; } // (the input code waits to see if OK is held)
+  wantsLongOk() { return this.constructor === LivePage && !Dual.on; } // (the input code waits to see if OK is held)
   openMini() {
     const box = this.q(".lv-dual"); if (!box || this.guide.channels.length < 2) return;
     if (this.mode !== "hidden") this.setMode("hidden");
@@ -4099,7 +4075,7 @@ class LivePage extends Page {
   key(k) {
     if (k === "longok") { if (this.wantsLongOk()) this.mini ? this.closeMini() : this.openMini(); return true; }
     if (this.mini) return this.miniKey(k);
-    if (Dual.on || Dual.asking) return Dual.key(k); // picture in picture has its own keys
+    if (Dual.on) return Dual.key(k); // picture in picture has its own keys
     if (k === "back") {
       if (this.infoOpen()) { this.q(".lv-osd").classList.remove("info"); this.arm("osdHide"); return true; } // Back folds the info away
       if (this.mode === "controls") { this.setMode("hidden"); return true; } // first Back just closes the controls
@@ -5858,11 +5834,7 @@ const RPC = {
     if (Dual.showing(idx) >= 0) return Dual.on ? { ok: true, channel: name, mode: "already" } : { error: "Already watching that channel" };
     if (Dual.mode === "leaving") await wait(600);
     if (Dual.mode === "pick") { Dual.choose(idx); return { ok: true, channel: name, mode: "added" }; }
-    if (Dual.on && Dual.addSlot() < 0) { // all four in use: the last small one changes channel
-      const last = Dual.smalls[Dual.smalls.length - 1];
-      last.i = idx; last.video.style.opacity = 0; Dual.open(last, true); Dual.overlay();
-      return { ok: true, channel: name, mode: "swap" };
-    }
+    if (Dual.on && Dual.addSlot() < 0) return { error: "All four pictures are in use. Remove one first." };
     await showPlayer(); await settled();
     const pg = top(); if (pg instanceof LivePage) pg.setMode("hidden");
     if (!Dual.pick(idx) || !Dual.choose(idx)) return { error: "Could not add channel." };
@@ -5881,6 +5853,28 @@ const RPC = {
     const name = Live.guide.channels[idx].name;
     Dual.remove(k);
     return { ok: true, removed: name, kept: k === 0 ? "secondary" : "primary" };
+  },
+  // (voice) "sound on Fox" / "make Fox big" / "full screen Fox": do = sound | big | full
+  "Player.DualFocus": async p => {
+    const what = String(p.do || "sound"), q = String(p.channel || "").trim();
+    if (!Dual.on || Dual.mode === "leaving") {
+      if (what === "full" && q) { const ch = await tuneChannel(q); return { ok: true, channel: ch.name, mode: "tuned" }; }
+      return { error: "Picture in picture isn't on." };
+    }
+    if (Dual.mode === "pick") Dual.key("back"); // close the channel list first
+    if (!q) return { error: "Which channel?" };
+    const idx = dualChannelIndex(q);
+    if (idx < 0) return { error: "Channel not found: " + q };
+    const k = Dual.showing(idx), name = Live.guide.channels[idx].name;
+    if (k < 0) return { error: `${name} isn't in picture in picture.` };
+    if (what === "full") { Dual.exit(k); return { ok: true, channel: name, mode: "full" }; }
+    if (what === "big") {
+      if (k > 0 && !Dual.two) Dual.swap(k); // side by side has no big one: just give it the sound
+      Dual.f = Dual.showing(idx); Dual.setAudio(Dual.f);
+      return { ok: true, channel: name, mode: "big" };
+    }
+    Dual.f = k; Dual.setAudio(k);
+    return { ok: true, channel: name, mode: "sound" };
   },
   "Player.ExitDualView": async p => {
     if (!Dual.on) return { ok: true, kept: "primary" };

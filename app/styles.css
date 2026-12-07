@@ -526,6 +526,7 @@ html.native .vlayer, html.native .vlayer.multi, html.native .lv-video, html.nati
   position: absolute; box-sizing: border-box; border: 2px dashed rgba(255,255,255,.3); display: grid; place-items: center;
   color: rgba(255,255,255,.55);
 }
+.mv-add.btn-add { border: 2px solid rgba(255,255,255,.35); font-size: 26px; color: rgba(255,255,255,.75); } /* under side by side */
 .lv-dual { position: absolute; inset: 0; pointer-events: none; }
 .lv-pick { position: absolute; left: 96px; top: 170px; width: 700px; } /* over the big picture */
 .lv-pick-h { margin-bottom: 18px; }
