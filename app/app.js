@@ -2686,7 +2686,12 @@ class GuidePage extends PivotPage {
           ids.forEach(id => { this.pending.delete(id); this.progs.set(id, []); });
           list.forEach(p => { if (this.progs.has(p.channelId)) this.progs.get(p.channelId).push(p); });
           ids.forEach(id => this.progs.get(id).sort((a, b) => a.start - b.start));
-          if (this.el) this.renderRows();
+          if (!this.el) return;
+          this.renderRows();
+          // the first listings came after the rows had settled: they zoom in too, instead of popping up
+          const rows = [...this.gridY.children];
+          if (!this.filled && !rows.some(e => e.getAnimations().some(a => a.id === "turn"))) turnIn(rows, 1, { stagger: 30, dur: 480 });
+          this.filled = true;
         });
     }
   }
@@ -2706,12 +2711,23 @@ class GuidePage extends PivotPage {
     if (!this.channels || !this.channels.length) return;
     const now = Date.now(), lo = Math.max(0, this.top - 2), hi = Math.min(this.channels.length, this.top + G.rows + 2);
     const focusCh = this.channels[this.ci], focusP = this.progAt(focusCh, this.ft);
+    // rows still zooming in (or out) carry on from where they were: the listings often land in the middle of it
+    const moving = new Map();
+    for (const e of [...this.chY.children, ...this.gridY.children]) {
+      const a = e.getAnimations().find(x => x.id === "turn" && x.playState === "running");
+      if (a) moving.set(e.dataset.k, a);
+    }
+    const carryOn = (e, k) => {
+      e.dataset.k = k;
+      const a = moving.get(k);
+      if (a) e.animate(a.effect.getKeyframes(), { ...a.effect.getTiming(), id: "turn" }).currentTime = a.currentTime || 0;
+    };
     this.gridY.innerHTML = ""; this.chY.innerHTML = "";
     for (let i = lo; i < hi; i++) {
       const ch = this.channels[i], y = i * G.rowH + "px";
       const c = el("div", "gd-ch t" + (i === this.ci ? " focus" : ""),
         `${ch.img ? imgTag(ch.img, "logo") : ""}${guideNums() ? `<div class="num">${esc(ch.number)}</div>` : ""}<div class="nm">${esc(ch.name)}</div>`);
-      c.style.top = y; this.chY.append(c);
+      c.style.top = y; this.chY.append(c); carryOn(c, "c" + ch.id);
       const row = el("div", "gd-row t"); row.style.top = y;
       const ps = this.progs.get(ch.id);
       if (!ps || !ps.length) {
@@ -2732,7 +2748,7 @@ class GuidePage extends PivotPage {
         if (hidden > 0) cell.style.paddingLeft = Math.min(hidden + 18, Math.max(18, gx(e - s) - 140)) + "px";
         row.append(cell);
       }
-      this.gridY.append(row);
+      this.gridY.append(row); carryOn(row, "r" + ch.id);
     }
     this.nowLine.style.left = gx(now - this.T0) + "px";
     this.nowLine.style.display = now >= this.T0 && now < this.T0 + G.ahead ? "" : "none";
@@ -4768,13 +4784,13 @@ const Sports = {
     this.loading.set(l.id, job);
     return job;
   },
-  // read whatever is out of date: half a minute while something is being played, five minutes otherwise
+  // read whatever is out of date: every 10 seconds while something is being played (ESPN's own copy is renewed about that often), five minutes otherwise
   async refresh(leagues = this.leagues()) {
     const now = Date.now(), due = leagues.filter(l => {
       const d = this.data.get(l.id);
       if (!d || d.q !== this.wide(l)) return true;
       const busy = d.last.some(g => g.state === "in" || (g.state === "pre" && g.start < now + 60e3));
-      return now - d.at > (d.error || busy ? 28e3 : 300e3);
+      return now - d.at > (d.error ? 28e3 : busy ? 9e3 : 300e3);
     });
     this.loadGuide(); // (in the background)
     await Promise.all(due.map(l => this.load(l)));
