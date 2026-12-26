@@ -545,6 +545,11 @@ window.Emby = (() => {
       }
       return out.map(mapProgram);
     },
+    // sports on every channel between two times (to find which channel has a game)
+    sportsOn: async (from, to) => list(await req("/LiveTv/Programs?" + Q({
+      UserId: s.userId, MinEndDate: new Date(from).toISOString(), MaxStartDate: new Date(to).toISOString(), IsSports: true,
+      SortBy: "StartDate", Fields: "Overview,Genres", EnableImages: false, EnableUserData: false, Limit: 5000,
+    }))).map(mapProgram),
     liveStream, stopStream, shieldCaps: () => SHIELD && SHIELD.caps,
     videoStream, report, artistInfo,
     // ----- being a remote-controllable player (Emby's phone app, the web page, plugins like ComSkipper) -----

@@ -101,7 +101,8 @@ const Prefs = {
   DEFAULTS: { npHide: 5, npArt: "hide", liveHide: 5, osdHide: 5, guideOk: "info", musicVol: 100, saver: 60, pip: "four", cc: false, ytcc: false, ytOpen: "native", fps: "on", npAnim: "zoom", saverLook: "zune", idleSaver: 5, idleLook: "backdrops",
     idle_movies: true, idle_shows: true, idle_guide: true, idle_recordings: true, idle_music: true, idle_photos: false, guideNums: "on",
     chHidden: [], chFav: [], guideSpan: 3, lastCh: true, startup: "home", clock: "12", textSize: "normal", nextEp: 10, skipBack: 10, skipFwd: 30,
-    themes: "video", themeVol: 30 },
+    themes: "video", themeVol: 30,
+    spLeagues: [], spTeams: [], spShow: "ask", spSide: "side", spGames: "mine", spPop: "mine", spDelay: 0 },
   load() { try { return { ...this.DEFAULTS, ...(JSON.parse(localStorage.getItem("mc.prefs")) || {}) }; } catch { return { ...this.DEFAULTS }; } },
   get(k) { return this.load()[k]; },
   set(k, v) { try { localStorage.setItem("mc.prefs", JSON.stringify({ ...this.load(), [k]: v })); } catch {} },
@@ -1065,16 +1066,17 @@ function playAndShow(tracks, i) {
 
 /* ============ home ============ */
 // Hub menu: order and which items show are set in settings → hub menu. Settings always stays last.
-const MENU_ALL = ["music", "movies", "tv shows", "home videos", "tv guide", "recordings", "radio", "youtube", "pictures"];
+const MENU_ALL = ["music", "movies", "tv shows", "home videos", "tv guide", "recordings", "radio", "youtube", "pictures", "scores"];
 // how each menu word is written (the ids stay lowercase internally; the menu shows them in capitals)
-const MENU_LABEL = { music: "Music", movies: "Movies", "tv shows": "TV Shows", "tv guide": "TV Guide", radio: "Radio", youtube: "YouTube", "home videos": "Home Videos", recordings: "Recordings", pictures: "Pictures", settings: "Settings" };
+const MENU_LABEL = { music: "Music", movies: "Movies", "tv shows": "TV Shows", "tv guide": "TV Guide", radio: "Radio", youtube: "YouTube", "home videos": "Home Videos", recordings: "Recordings", pictures: "Pictures", scores: "Scores", settings: "Settings" };
 // saved as [[id, shown], …]; items added in later versions are appended so they still appear
 function menuLayout() {
   const saved = (Prefs.get("menu") || []).filter(([id]) => MENU_ALL.includes(id));
   MENU_ALL.forEach(id => { if (!saved.some(([s]) => s === id)) saved.push([id, true]); });
   return saved;
 }
-const menuItems = () => menuLayout().filter(([, on]) => on).map(([id]) => id).concat("settings");
+const menuItems = () => menuLayout().filter(([id, on]) => on && (id !== "scores" || Sports.on)) // (no scores until a league is on)
+  .map(([id]) => id).concat("settings");
 const quick = { key: null, rows: null, loading: null }; // live quickplay rows from Emby
 
 function loadQuickplay() {
@@ -1284,7 +1286,8 @@ class PivotPage extends Page {
   // A list whose data has reloaded (recordings changed) is built fresh.
   reuseList() {
     const L = this.list, s = this.sections[this.pv];
-    if (!this.keepList || !L || L.message || L.data !== s.data || !s.data) return null;
+    // (only the loaded lists: the guide grid is cheap to build, and its info line must arrive fresh with the header)
+    if (!this.keepList || !s.load || !L || L.message || L.data !== s.data || !s.data) return null;
     L.el.getAnimations({ subtree: true }).forEach(a => a.cancel()); // what the screen did on its way out
     [L.el, ...qa(L.el, ".list")].forEach(l => { l.style.overflow = l.style.clipPath = ""; }); // (the dock move unclips lists)
     return L;
@@ -3431,6 +3434,7 @@ const Dual = {
     if (this.mode === "pick" || !Live.active || !this.page()) return false;
     if (this.chans.length < 2) { toast("there's only one channel"); return false; }
     if (this.addSlot() < 0) { toast("all four pictures are in use — close one with back first"); return false; }
+    this.page().closeScores();
     if (!this.on) {
       this.on = true; this.f = 0; this.audio = 0;
       MAIN.video.muted = false;
@@ -3808,7 +3812,7 @@ class LivePage extends Page {
       if (Live.video.paused) this.pauseGlyph(true);
     } else Live.tune(this.guide, this.i);
   }
-  unmount() { Dual.close(); this.mini = null; clearTimeout(this.miniTimer); clearTimeout(this.osdTimer); clearTimeout(this.peekTimer); clearInterval(this.tickTimer); super.unmount(); }
+  unmount() { Dual.close(); ScorePop.clear(); clearTimeout(this.pickTimer); this.closeScores(); this.mini = null; clearTimeout(this.miniTimer); clearTimeout(this.osdTimer); clearTimeout(this.peekTimer); clearInterval(this.tickTimer); super.unmount(); }
   enter() { return done(this.el.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 450, easing: "ease-out" })); }
   leave() {
     // the picture keeps playing; put the guide's highlight on the channel we were watching
@@ -4062,6 +4066,7 @@ class LivePage extends Page {
   wantsLongOk() { return this.constructor === LivePage && !Dual.on; } // (the input code waits to see if OK is held)
   openMini() {
     const box = this.q(".lv-dual"); if (!box || this.guide.channels.length < 2) return;
+    this.closeScores();
     if (this.mode !== "hidden") this.setMode("hidden");
     const panel = channelPanel("guide", this.guide.channels, this.i, () => "", i => i === this.i);
     this.mini = panel.list;
@@ -4084,10 +4089,65 @@ class LivePage extends Page {
     else if (k === "back" || k === "left") this.closeMini();
     return true;
   }
+  // ----- scores: ↑ shrinks the picture and shows them beside or above it; ↑ ↓ look through them, Back closes -----
+  openScores(auto) { // auto: opened by itself (settings → sports → whenever a game is on)
+    if (this.scores || NATIVE || Dual.on || !this.el) return;
+    if (!Sports.on) { if (!auto) toast("pick your leagues in settings → sports to see scores here"); return; }
+    if (this.mini) this.closeMini();
+    if (this.mode !== "hidden") this.setMode("hidden");
+    const where = Prefs.get("spSide") === "top" ? "top" : "side";
+    this.scAuto = !!auto;
+    const box = this.scores = el("div", `sc-panel ${where}`, `<div class="sc-h">scores</div><div class="sc-list"></div>`);
+    box.where = where;
+    ScorePop.clear();
+    if (!auto) this.pickScores();
+    this.el.prepend(box); // (first, so the banner and controls draw over it)
+    if (where === "side") slideIn([box], 1, { dist: 200, dur: 480 }); else box.animate([{ transform: "translateY(-100%)" }, { transform: "none" }], { duration: 480, easing: EASE });
+    this.el.classList.add("sc-" + where);
+    if (this.constructor === LivePage) Live.layer.classList.add("sc-" + where);
+    this.fillScores();
+    Sports.refresh().then(news => { if (news && this.scores === box) this.fillScores(); });
+  }
+  fillScores() {
+    const box = this.scores, host = box.querySelector(".sc-list"), games = Sports.games();
+    const id = this.scList && this.scList.item && this.scList.item.id, f = Math.max(0, games.findIndex(g => g.id === id));
+    this.scList = null;
+    if (!games.length) {
+      const waiting = Sports.leagues().some(l => !Sports.data.has(l.id));
+      host.replaceChildren(el("div", "sc-none", esc(waiting ? "loading…" : Sports.error || (Sports.anyTeams && Prefs.get("spGames") === "mine" ? "none of your teams has a game coming up" : "no games today"))));
+      return;
+    }
+    this.scList = box.where === "top" ? ScoreStrip(games, f) : List({ items: games, itemH: 146, height: 876, row: g => Sports.row(g), focus: f });
+    host.replaceChildren(this.scList.el);
+  }
+  closeScores() {
+    const box = this.scores; if (!box) return;
+    this.scores = this.scList = null;
+    if (this.el) this.el.classList.remove("sc-side", "sc-top");
+    Live.layer.classList.remove("sc-side", "sc-top");
+    done(box.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 220, fill: "forwards" })).then(() => box.remove());
+  }
+  // one game is marked for a few seconds after ↑ or ↓: enter goes to its channel. After that enter is the controls again.
+  pickScores() {
+    this.scores.classList.add("pick");
+    clearTimeout(this.pickTimer);
+    this.pickTimer = setTimeout(() => this.scores && this.scores.classList.remove("pick"), 8000);
+  }
+  // true when the scores took the key. The controls, when they're up, keep every key to themselves.
+  scoresKey(k) {
+    if (this.mode === "controls") return false;
+    if (k === "ok" && this.constructor === LivePage && ScorePop.ok()) return true;
+    if (!this.scores) { if (k !== "up" || Dual.on) return false; this.openScores(); return true; }
+    if (k === "up" || k === "down") { if (this.scList) { const on = this.scores.classList.contains("pick"); this.pickScores(); if (on) this.scList.move(k === "up" ? -1 : 1); } return true; }
+    if (k === "ok" && this.scores.classList.contains("pick") && this.scList && this.scList.item) { this.pickScores(); Sports.watch(this.scList.item); return true; }
+    if (k === "back") { this.scOff = true; this.closeScores(); return true; } // (closed by you: they don't come back by themselves)
+    return false; // ← and → work as always, and so does Enter once no game is marked
+  }
   key(k) {
     if (k === "longok") { if (this.wantsLongOk()) this.mini ? this.closeMini() : this.openMini(); return true; }
     if (this.mini) return this.miniKey(k);
     if (Dual.on) return Dual.key(k); // picture in picture has its own keys
+    if (this.scoresKey(k)) return true;
     if (k === "back") {
       if (this.infoOpen()) { this.q(".lv-osd").classList.remove("info"); this.arm("osdHide"); return true; } // Back folds the info away
       if (this.mode === "controls") { this.setMode("hidden"); return true; } // first Back just closes the controls
@@ -4323,6 +4383,7 @@ class VodPage extends LivePage {
   }
   key(k) {
     if (this.nextUp) { if (k === "ok") this.playNext(); else if (k === "back") this.cancelNext(); return true; }
+    if (this.scoresKey(k)) return true;
     if (k === "back") {
       if (this.infoOpen()) { this.q(".lv-osd").classList.remove("info"); this.arm("osdHide"); return true; }
       if (this.mode === "controls") { this.setMode("hidden"); return true; }
@@ -4622,6 +4683,7 @@ class YtPage extends LivePage {
   }
   key(k) {
     if (this.blocked && k === "ok") { Apps.launch(); return true; } // can't play here: VacuumTube instead
+    if (this.scoresKey(k)) return true;
     if (k === "back") {
       if (this.infoOpen()) { this.q(".lv-osd").classList.remove("info"); this.arm("osdHide"); return true; }
       if (this.mode === "controls") { this.setMode("hidden"); return true; }
@@ -4640,6 +4702,342 @@ class YtPage extends LivePage {
 }
 
 /* ============ sections not built yet ============ */
+/* ============ sports scores ============
+   Scores come from ESPN's public scoreboard pages, read by the helper: no account or key. ESPN doesn't promise to keep
+   them, so when they can't be read the app only says so and everything else carries on.
+   Nothing is followed until you turn a league on (settings → sports); the choices stay on this PC.
+   While watching, ↑ shrinks the picture and shows the scores beside or above it (LivePage.openScores). */
+const SPORTS_LEAGUES = [
+  // id, name, where ESPN keeps it, the number that asks for every college (not just the ranked ones)
+  { id: "nfl", name: "NFL", path: "football/nfl" },
+  { id: "cfb", name: "College Football", path: "football/college-football", all: "80" },
+  { id: "nba", name: "NBA", path: "basketball/nba" },
+  { id: "wnba", name: "WNBA", path: "basketball/wnba" },
+  { id: "cbb", name: "College Basketball", path: "basketball/mens-college-basketball", all: "50" },
+  { id: "wcbb", name: "Women's College Basketball", path: "basketball/womens-college-basketball", all: "50" },
+  { id: "mlb", name: "MLB", path: "baseball/mlb" },
+  { id: "nhl", name: "NHL", path: "hockey/nhl" },
+  { id: "mls", name: "MLS", path: "soccer/usa.1" },
+  { id: "nwsl", name: "NWSL", path: "soccer/usa.nwsl" },
+  { id: "epl", name: "Premier League", path: "soccer/eng.1" },
+  { id: "ucl", name: "Champions League", path: "soccer/uefa.champions" },
+];
+const Sports = {
+  data: new Map(),    // league id -> { games (what may be shown), last (the newest read), held: [{ at, games }], at, error, q }
+  loading: new Map(), // league id -> the request under way
+  // ----- what you follow -----
+  get on() { return this.leagues().length > 0; },
+  leagues() { const ids = Prefs.get("spLeagues") || []; return SPORTS_LEAGUES.filter(l => ids.includes(l.id)); },
+  has(id) { return (Prefs.get("spLeagues") || []).includes(id); },
+  setLeague(id, on) {
+    const rest = (Prefs.get("spLeagues") || []).filter(x => x !== id);
+    Prefs.set("spLeagues", on ? [...rest, id] : rest);
+  },
+  teams(id) { return (Prefs.get("spTeams") || []).filter(t => t.l === id); }, // [{ l: league, id, name }]
+  follows(id, team) { return this.teams(id).some(t => t.id === team); },
+  toggleTeam(id, team) {
+    const all = Prefs.get("spTeams") || [], rest = all.filter(t => !(t.l === id && t.id === team.id));
+    Prefs.set("spTeams", rest.length < all.length ? rest : [...all, { l: id, id: team.id, name: team.short }]);
+  },
+  get anyTeams() { return this.leagues().some(l => this.teams(l.id).length); },
+  // ----- loading -----
+  async read(page, all = "") {
+    const d = await Apps.call(`/sports?page=${encodeURIComponent(page)}&all=${all}`);
+    if (!d || d.server === false || d.error) throw new Error("the scores can't be reached right now");
+    return d;
+  },
+  async teamList(l) {
+    const d = await this.read(`${l.path}/teams`);
+    const list = (((d.sports || [])[0] || {}).leagues || [])[0];
+    return ((list && list.teams) || []).map(({ team: t }) => ({ id: String(t.id), name: t.displayName, short: t.shortDisplayName || t.displayName, logo: ((t.logos || [])[0] || {}).href || "" }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+  },
+  wide(l) { return (this.teams(l.id).length && l.all) || ""; }, // following a college: ask for every game
+  load(l) {
+    const q = this.wide(l), had = this.data.get(l.id);
+    if (this.loading.has(l.id)) return this.loading.get(l.id);
+    const job = this.read(`${l.path}/scoreboard`, q)
+      .then(d => {
+        const at = Date.now(), last = (d.events || []).map(e => this.game(l, e)).filter(Boolean), shown = (had && had.games) || [];
+        // games seen for the first time: with a spoiler delay their scores wait too
+        const fresh = last.filter(g => !shown.some(o => o.id === g.id)).map(g => (this.delay ? this.hide(g) : g));
+        this.data.set(l.id, { at, q, last, shownAt: (had && had.shownAt) || 0, games: [...shown, ...fresh], held: [...((had && had.held) || []), { at, games: last }] });
+      })
+      .catch(e => this.data.set(l.id, { last: [], held: [], games: [], shownAt: 0, ...had, at: Date.now(), q, error: e.message }))
+      .finally(() => this.loading.delete(l.id));
+    this.loading.set(l.id, job);
+    return job;
+  },
+  // read whatever is out of date: half a minute while something is being played, five minutes otherwise
+  async refresh(leagues = this.leagues()) {
+    const now = Date.now(), due = leagues.filter(l => {
+      const d = this.data.get(l.id);
+      if (!d || d.q !== this.wide(l)) return true;
+      const busy = d.last.some(g => g.state === "in" || (g.state === "pre" && g.start < now + 60e3));
+      return now - d.at > (d.error || busy ? 28e3 : 300e3);
+    });
+    this.loadGuide(); // (in the background)
+    await Promise.all(due.map(l => this.load(l)));
+    return this.release() || due.length > 0;
+  },
+  // ----- the spoiler delay: every read waits this long before it's shown (settings → sports) -----
+  get delay() { return (Number(Prefs.get("spDelay")) || 0) * 1000; },
+  hide(g) {
+    const recent = g.state === "in" || (g.state === "post" && g.start > Date.now() - 6 * HOUR);
+    return recent && !g.off ? { ...g, state: "in", held: true, text: "score in a moment", home: { ...g.home, score: "" }, away: { ...g.away, score: "" } } : g;
+  },
+  // show the reads that have waited long enough; true when something changed on screen
+  release() {
+    let news = false;
+    for (const l of this.leagues()) {
+      const d = this.data.get(l.id), upTo = Date.now() - this.delay; if (!d) continue;
+      while (d.held.length && d.held[0].at <= upTo) {
+        const next = d.held.shift(), old = d.games, soon = next.at - d.shownAt < 3 * 60e3; // (after a gap, old news isn't popped up)
+        for (const g of next.games) {
+          const o = old.find(x => x.id === g.id), what = o && !o.held && this.change(o, g);
+          if (o) g.hitAt = what ? Date.now() : o.hitAt;
+          if (what && soon) ScorePop.add(g, what);
+        }
+        d.games = next.games; d.shownAt = next.at; news = true;
+      }
+    }
+    return news;
+  },
+  // what happened between two reads of a game, in a few words ("" = nothing worth a pop-up)
+  change(o, g) {
+    if (g.off || o.state === "post") return "";
+    if (g.state === "post") return "final";
+    if (g.state !== "in") return "";
+    const sport = this.sport(g.l);
+    if (sport === "basketball") return g.pause && !o.pause ? lower(g.text) : ""; // a basket every few seconds: only the breaks
+    const said = [];
+    for (const side of ["away", "home"]) {
+      const n = (Number(g[side].score) || 0) - (Number(o[side].score) || 0); if (n <= 0) continue;
+      const kind = sport === "football" ? (n === 1 ? "" : n === 3 ? "field goal" : n >= 6 && n <= 8 ? "touchdown" : `${n} points`) // (the extra point rides along)
+        : sport === "baseball" ? (n === 1 ? "run" : `${n} runs`) : n === 1 ? "goal" : `${n} goals`;
+      if (kind) said.push(`${lower(g[side].name)} ${kind}`);
+    }
+    return said.join(" · ");
+  },
+  sport(id) { return SPORTS_LEAGUES.find(l => l.id === id).path.split("/")[0]; },
+  // ----- which of your channels has a game: the tv guide says so -----
+  airings: null, airAt: 0,
+  loadGuide() {
+    if (!Emby.connected || this.airJob || Date.now() - this.airAt < (this.airings ? 30 : 3) * 60e3) return this.airJob;
+    return this.airJob = Promise.all([channelList(), Emby.sportsOn(Date.now() - 6 * HOUR, Date.now() + 36 * HOUR)])
+      .then(([chans, list]) => {
+        this.airings = { chans, list: list.map(p => ({ ...p, words: this.words(`${p.title} ${p.ep}`), more: this.words(p.overview) })) }; this.found = new Map();
+        const p = top(); if (p && p.el) { if (p.scores) p.fillScores(); else if (p.isScores) p.freshen(); }
+      }).catch(() => {}).finally(() => { this.airAt = Date.now(); this.airJob = null; });
+  },
+  words: s => ` ${lower(s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/&/g, " and ").replace(/['’.]/g, "").replace(/[^a-z0-9]+/g, " ").trim()} `,
+  channelOf(g) {
+    if (!this.airings || g.state === "post" || g.off) return null;
+    if (this.found.has(g.id)) return this.found.get(g.id);
+    const { chans, list } = this.airings, hidden = Prefs.get("chHidden") || [], fav = Prefs.get("chFav") || [];
+    const sport = { football: / football | nfl /, basketball: / basketball | nba | wnba /, baseball: / baseball | mlb /, hockey: / hockey | nhl /, soccer: / soccer | futbol | football | premier league | champions league | mls | nwsl / }[this.sport(g.l)];
+    const women = ["wnba", "wcbb", "nwsl"].includes(g.l);
+    const called = t => [...new Set([t.name, t.full, t.place])].filter(Boolean).map(n => this.words(n)), teams = [called(g.away), called(g.home)];
+    const names = text => teams.every(t => t.some(n => text.includes(n)));
+    const tv = g.tv.flatMap(n => [n, n.replace(/\bNET$/i, "Network")]).map(norm);
+    // two games at once on the same network (nfl sundays): only a listing that names the teams can tell which one you get
+    const alone = !((this.data.get(g.l) || {}).last || []).some(o => o.id !== g.id && Math.abs(o.start - g.start) < 2 * HOUR && o.tv.some(n => g.tv.includes(n)));
+    let best = null, score = 0;
+    for (const p of list) {
+      // on at kickoff, or starting within the hour around it; no replays or talk shows
+      if (p.start > g.start + 45 * 60e3 || p.end < g.start + 20 * 60e3 || p.start < g.start - 3 * HOUR) continue;
+      const about = p.words + p.more, kinds = this.words(p.genres.join(" "));
+      if (/ replay | encore | classics | rewind | highlights | pregame | postgame | countdown | scoreboard | in 30 /.test(p.words) || / talk /.test(kinds)) continue;
+      if (!sport.test(about + kinds) || (women ? !/ women | womens | wnba | nwsl /.test(about) : / women | womens | wnba | nwsl /.test(p.words))) continue;
+      const ch = chans.find(c => c.id === p.channelId); if (!ch || hidden.includes(ch.id)) continue;
+      const titled = names(p.words), told = titled || names(p.more);
+      // the listing doesn't name any teams: then the channel has to be the one the game is announced for
+      const plain = alone && !told && !/ (?:vs|at|v) /.test(p.words) && !/ (?:vs|face|faces|host|hosts|visit|take on) /.test(p.more) && tv.includes(norm(ch.name));
+      const s = (titled ? 30 : told ? 20 : plain ? 10 : 0); if (!s) continue;
+      const n = s + (fav.includes(ch.id) ? 5 : 0) + (tv.includes(norm(ch.name)) ? 2 : 0);
+      if (n > score) { score = n; best = ch; }
+    }
+    this.found.set(g.id, best);
+    return best;
+  },
+  chName: ch => [Prefs.get("guideNums") === "off" ? "" : ch.number, ch.name].filter(Boolean).join(" "),
+  // enter on a game: go to the channel it's on
+  async watch(g) {
+    if (g.state === "post") return toast("that game is over");
+    if (!Emby.connected) return toast("live tv needs the app signed in to emby");
+    if (!this.airings) await this.loadGuide();
+    const ch = this.channelOf(g);
+    if (!ch) return toast(this.airings ? "the tv guide doesn't show that game on any of your channels" : "couldn't read the tv guide");
+    if (g.state === "pre" && g.start > Date.now() + 15 * 60e3) return toast(`${this.when(g)} on ${this.chName(ch)}`);
+    const p = top();
+    if (p.constructor === LivePage && p.ch && p.ch.id === ch.id) return toast("you're watching it");
+    await tuneTo(ch).catch(e => toast(lower(e.message)));
+  },
+  game(l, e) {
+    const c = (e.competitions || [])[0], st = (e.status && e.status.type) || {};
+    if (!c || !c.competitors || c.competitors.length !== 2) return null;
+    const side = where => {
+      const x = c.competitors.find(t => t.homeAway === where) || c.competitors[where === "home" ? 0 : 1], t = x.team || {};
+      const rank = x.curatedRank && x.curatedRank.current;
+      return { id: String(t.id), name: t.shortDisplayName || t.displayName || "", full: t.displayName || "", place: t.location || "", logo: t.logo || "", score: String(x.score == null ? "" : x.score), won: !!x.winner, rank: rank > 0 && rank < 26 ? rank : 0 };
+    };
+    const off = /POSTPONED|CANCELED|CANCELLED/.test(st.name || "");
+    return { id: `${l.id}-${e.id}`, l: l.id, league: l.name, state: st.state || "pre", off, start: Date.parse(e.date) || 0,
+      tbd: c.timeValid === false, text: st.shortDetail || "", pause: /END_PERIOD|HALFTIME/.test(st.name || ""), home: side("home"), away: side("away"),
+      tv: [...new Set((c.broadcasts || []).flatMap(b => b.names || []))] };
+  },
+  // ----- choosing and wording -----
+  mine(g) { return this.follows(g.l, g.home.id) || this.follows(g.l, g.away.id); },
+  sort(list) {
+    const rank = g => (g.state === "in" ? 0 : g.state === "pre" ? 1 : 2);
+    return [...list].sort((a, b) => rank(a) - rank(b) || (this.mine(b) - this.mine(a)) || (a.state === "post" ? b.start - a.start : a.start - b.start));
+  },
+  // games on now, starting within a day and a half, or over since yesterday (your own teams: the whole week)
+  near(g) {
+    const now = Date.now();
+    return g.state === "in" || this.mine(g) || (g.state === "pre" ? g.start < now + 36 * HOUR : g.start > now - 24 * HOUR);
+  },
+  gamesOf(id) { const d = this.data.get(id); return d ? this.sort(d.games.filter(g => this.near(g))) : []; },
+  // what the scores panel shows: your teams' games, or every game in your leagues (settings → sports → games)
+  games() {
+    const all = this.leagues().flatMap(l => this.gamesOf(l.id));
+    return this.sort(Prefs.get("spGames") === "mine" && this.anyTeams ? all.filter(g => this.mine(g)) : all);
+  },
+  get error() { const l = this.leagues(); return l.length && l.every(x => (this.data.get(x.id) || {}).error) ? this.data.get(l[0].id).error : ""; },
+  when(g) {
+    if (g.off || g.state !== "pre") return lower(g.text);
+    const d = new Date(g.start), day = Math.round((new Date(d).setHours(0, 0, 0, 0) - new Date().setHours(0, 0, 0, 0)) / 864e5);
+    const name = day === 0 ? "" : day === 1 ? "tomorrow " : lower(d.toLocaleDateString([], { weekday: "short", ...(day > 6 || day < 0 ? { month: "short", day: "numeric" } : {}) })) + " ";
+    return name + (g.tbd ? "time to come" : clock12(g.start));
+  },
+  row(g) {
+    const team = (t, other) => `<div class="sg-t${g.state === "post" && other.won ? " lost" : ""}">${teamLogo(t.logo)}<span class="n">${t.rank ? `<small>${t.rank}</small> ` : ""}${esc(t.name)}</span><b>${g.state === "pre" || g.off ? "" : esc(t.score)}</b></div>`;
+    // where it's on: your own channel when the guide knows, else the networks it's announced for
+    const ch = this.channelOf(g), on = ch ? this.chName(ch) : g.state !== "post" ? g.tv.slice(0, 2).join(", ") : "";
+    const line = `<span class="w">${esc([this.when(g), on].filter(Boolean).join(" · "))}</span>`;
+    const go = ch && g.state === "in" ? `<span class="go">enter · watch on ${esc(this.chName(ch))}</span>` : "";
+    return el("div", "sgame" + (g.state === "in" ? " live" : "") + (go ? " can" : "") + (Date.now() - (g.hitAt || 0) < 8000 ? " hit" : ""),
+      team(g.away, g.home) + team(g.home, g.away) + `<div class="sg-w sc">${line}${go}</div>`);
+  },
+  // ----- keeping what's on screen fresh -----
+  start() { setInterval(() => this.tick(), 5000); },
+  async tick() {
+    const p = top(); if (!p || !p.el || !this.on) return;
+    const watching = p instanceof LivePage, always = watching && Prefs.get("spShow") === "always" && !p.scOff;
+    // (with a spoiler delay the scores are read all along, so the ones old enough to show are there when you ask)
+    if (!(p.scores || p.isScores || always || (watching && (Prefs.get("spPop") !== "off" || this.delay)))) return;
+    if (await this.refresh() && top() === p && p.el) { if (p.scores) p.fillScores(); else if (p.isScores) p.freshen(); }
+    if (top() !== p || !p.el || !watching) return;
+    const live = this.games().some(g => g.state === "in");
+    if (p.scores && p.scAuto && !live) p.closeScores();
+    else if (always && !p.scores && live && p.mode === "hidden" && !p.mini) p.openScores(true);
+  },
+};
+// a score changed while you're watching something: a small card, top right, for a few seconds. On live tv,
+// enter goes to that game's channel. Nothing pops up while the scores panel is open, or for the game you're watching.
+const ScorePop = {
+  list: [], el: null, game: null, at: 0, timer: 0,
+  add(g, what) {
+    const p = top(), pop = Prefs.get("spPop");
+    if (pop === "off" || (pop === "mine" && !Sports.mine(g)) || !(p instanceof LivePage) || p.scores) return;
+    const ch = Sports.channelOf({ ...g, state: "in" });
+    if (ch && !Dual.on && p.constructor === LivePage && p.ch && p.ch.id === ch.id) return;
+    this.list = [...this.list.filter(x => x.g.id !== g.id), { g, what }].slice(-4);
+    if (!this.el) this.next();
+  },
+  next() {
+    clearTimeout(this.timer);
+    const old = this.el; this.el = this.game = null;
+    if (old) done(old.animate([{ opacity: 1, transform: "none" }, { opacity: 0, transform: "translateX(60px)" }], { duration: 260, easing: "ease-in", fill: "forwards" })).then(() => old.remove());
+    const p = top(), one = this.list.shift();
+    if (!one) return;
+    if (!(p instanceof LivePage) || !p.el || p.scores) { this.list = []; return; }
+    const card = this.el = el("div", "sc-pop", `<div class="sc-pop-h">${esc(one.what)}</div>`), row = Sports.row(one.g);
+    row.classList.remove("hit"); card.append(row);
+    if (p.constructor === LivePage && !Dual.on && row.classList.contains("can")) { this.game = one.g; card.classList.add("can"); }
+    this.at = Date.now();
+    p.el.append(card);
+    card.animate([{ opacity: 0, transform: "translateX(120px)" }, { opacity: 1, transform: "none" }], { duration: 480, easing: EASE });
+    this.timer = setTimeout(() => this.next(), 8000);
+  },
+  clear() { clearTimeout(this.timer); this.list = []; if (this.el) this.el.remove(); this.el = this.game = null; },
+  // enter while a card is up. Not in its first second: that press was meant for the controls.
+  ok() {
+    if (!this.game || !this.el.isConnected || Date.now() - this.at < 1000) return false;
+    const g = this.game; this.clear(); Sports.watch(g); return true;
+  },
+};
+// team pictures: ESPN's versions for dark backgrounds, else the usual ones, else an empty space
+const teamLogo = src => (src ? `<img src="${esc(src.replace("/500/scoreboard/", "/500/").replace("/500/", "/500-dark/"))}" data-usual="${esc(src)}" alt="" decoding="async">` : `<i></i>`);
+addEventListener("error", e => {
+  const i = e.target; if (!i || !i.dataset || !i.dataset.usual) return;
+  if (i.getAttribute("src") !== i.dataset.usual) i.src = i.dataset.usual; else i.style.visibility = "hidden";
+}, true);
+
+// the row of games above the picture (settings → sports → scores go: above)
+function ScoreStrip(items, focus = 0) {
+  const W = 300, view = el("div", "sc-strip"), inner = el("div", "sc-strip-in"); view.append(inner);
+  const cells = items.map(g => { const c = Sports.row(g); c.classList.add("row"); inner.append(c); return c; });
+  let f = clamp(focus, 0, Math.max(0, items.length - 1));
+  const vis = 6, paint = () => {
+    cells.forEach((c, i) => c.classList.toggle("focus", i === f));
+    inner.style.transform = `translateX(${-clamp(f - 2, 0, Math.max(0, items.length - vis)) * W}px)`;
+  };
+  paint();
+  return { el: view, get index() { return f; }, get item() { return items[f]; }, move(d) { f = clamp(f + d, 0, items.length - 1); paint(); } };
+}
+
+// the scores page (home menu → scores): your teams, then each league you turned on
+function scoresPage() {
+  if (!Sports.on) return new Placeholder("scores", "turn on a league in settings → sports to see its scores here.");
+  const view = (list, focus) => Grid({ items: list, cols: 3, w: 500, h: 150, gap: 50, cell: g => Sports.row(g), focus });
+  const load = pick => async () => {
+    await Sports.refresh();
+    const list = pick();
+    if (!list.length && Sports.error) throw new Error(Sports.error);
+    return list;
+  };
+  const sections = Sports.leagues().map(l => ({ name: lower(l.name), pick: () => Sports.gamesOf(l.id), empty: "no games today" }));
+  if (Sports.anyTeams) sections.unshift({ name: "my teams", pick: () => Sports.sort(Sports.leagues().flatMap(l => Sports.gamesOf(l.id)).filter(g => Sports.mine(g))), empty: "none of your teams has a game coming up" });
+  sections.forEach(s => Object.assign(s, { load: load(s.pick), view, open: g => { Sports.watch(g); } }));
+  const page = new PivotPage({ title: "scores", heroName: "scores", sections });
+  page.isScores = true;
+  page.stale = () => true;
+  // new scores: swap the list in place, staying on the same game
+  page.freshen = () => {
+    if (page.lock || !page.list || (page.list.message && sections[page.pv].data === undefined)) return;
+    const id = page.list.item && page.list.item.id, old = page.list.el;
+    sections.forEach(s => { s.data = undefined; s.loading = null; });
+    const s = sections[page.pv]; s.data = s.pick();
+    page.focus[s.name] = Math.max(0, s.data.findIndex(g => g.id === id));
+    old.replaceWith(page.makeList().el);
+    if (page.list.message && page.zone === "list") { page.zone = "head"; page.paintZone(); }
+  };
+  return page;
+}
+
+// settings → sports → enter on a league: its teams, enter follows or unfollows; ← → jump to the next letter
+function teamsPage(l) {
+  const mark = (r, t) => { const on = Sports.follows(l.id, t.id); r.classList.toggle("on", on); r.querySelector(".st").textContent = on ? "★ following" : ""; };
+  const rows = new Map();
+  const row = t => {
+    const r = el("div", "r-team", `${teamLogo(t.logo)}<span class="n">${esc(t.name)}</span><span class="st sc"></span>`);
+    rows.set(t, r); mark(r, t); return r;
+  };
+  const view = (list, focus) => {
+    const L = List({ items: list, itemH: 88, row, focus });
+    L.moveX = d => {
+      const c = L.item.name[0]; let i = L.index;
+      while (list[i + d] && list[i].name[0] === c) i += d;
+      if (i !== L.index) L.move(i - L.index);
+      return true;
+    };
+    return L;
+  };
+  return new PivotPage({ title: "settings", subtitle: "enter follows a team · ← → next letter", sections: [{ name: `${lower(l.name)} teams`, load: () => Sports.teamList(l), view, empty: "no teams listed right now",
+    open: t => { if (!Sports.has(l.id)) Sports.setLeague(l.id, true); Sports.toggleTeam(l.id, t); mark(rows.get(t), t); } }] });
+}
+
 class Placeholder extends Page {
   constructor(name, note) { super(); this.name = name; this.heroName = name; this.note = note; }
   get titleKey() { return this.name; }
@@ -4662,6 +5060,7 @@ function sectionPage(id) {
   if (id === "home videos") return Emby.connected ? homeVideosPage() : needEmby(id);
   if (id === "pictures") return Emby.connected ? picturesPage() : needEmby(id);
   if (id === "radio") return radioPage();
+  if (id === "scores") return scoresPage();
   return new Placeholder(id);
 }
 
@@ -4716,6 +5115,7 @@ const SETTINGS_TABS = [
     ],
   },
   { name: "channels", build: "channels" },
+  { name: "sports", build: "sports" },
   { name: "radio", build: "radio" },
   { name: "youtube", build: "youtube" },
   { name: "apps", build: "apps" },
@@ -4748,7 +5148,7 @@ class SettingsPage extends Page {
     this.buildTab();
     return r;
   }
-  mounted() { if (this.tab === 0 && Emby.connected) this.loadLibs(); }
+  mounted() { this.paint(); if (this.tab === 0 && Emby.connected) this.loadLibs(); }
 
   // ----- building each section -----
   buildTab() {
@@ -4758,7 +5158,7 @@ class SettingsPage extends Page {
     this.libsEl = null;
     this.rows = []; this.statusEl = null; this.vaStatusEl = null;
     const t = SETTINGS_TABS[this.tab];
-    const build = { emby: () => this.buildEmby(), menu: () => this.buildMenu(), channels: () => this.buildChannels(), radio: () => this.buildRadio(), youtube: () => this.buildYouTube(), apps: () => this.buildApps() };
+    const build = { emby: () => this.buildEmby(), menu: () => this.buildMenu(), channels: () => this.buildChannels(), sports: () => this.buildSports(), radio: () => this.buildRadio(), youtube: () => this.buildYouTube(), apps: () => this.buildApps() };
     this.items = t.options ? this.buildOptions(t.options) : build[t.build]();
     this.f = clamp(this.f, 0, this.items.length - 1);
     this.paint();
@@ -4829,13 +5229,33 @@ class SettingsPage extends Page {
   // hub menu: left/right moves the item up/down the menu, Enter shows or hides it. Settings always stays last.
   buildMenu() {
     const rows = menuLayout().map(([id, on]) => {
-      const row = el("div", "opt-row t", `<div class="lab">${esc(MENU_LABEL[id] || id)}</div><div class="btn">${on ? "shown" : "hidden"}</div>`);
+      const row = el("div", "opt-row t", `<div class="lab">${esc(MENU_LABEL[id] || id)}</div><div class="btn">${id === "scores" && !Sports.on ? "turn on a league first" : on ? "shown" : "hidden"}</div>`);
       row.menuId = id; row.classList.toggle("off", !on);
       this.body.append(row); return row;
     });
     // the hint sits beside the list (below it, it ran off the bottom of the screen)
     this.body.append(el("div", "set-note side t", "← → moves an item up or down the menu<br>enter shows or hides it<br>settings always stays last"));
     return rows;
+  }
+  // sports: how scores show, then every league — ← → turns one on or off, Enter picks teams in it
+  buildSports() {
+    const opts = this.buildOptions([
+      { label: "scores while watching", values: () => [["ask", "when I press up"], ["always", "whenever a game is on"]], get: () => Prefs.get("spShow"), set: v => Prefs.set("spShow", v) },
+      { label: "scores go", values: () => [["side", "beside the picture"], ["top", "above the picture"]], get: () => Prefs.get("spSide"), set: v => Prefs.set("spSide", v) },
+      { label: "games", values: () => [["mine", "my teams only"], ["all", "every game in my leagues"]], get: () => Prefs.get("spGames"), set: v => Prefs.set("spGames", v) },
+      { label: "score pop-ups", values: () => [["off", "off"], ["mine", "my teams"], ["all", "every game in my leagues"]], get: () => Prefs.get("spPop"), set: v => Prefs.set("spPop", v) },
+      { label: "spoiler delay", values: () => [[0, "off"], [30, "30 seconds"], [60, "1 minute"], [90, "90 seconds"], [120, "2 minutes"], [180, "3 minutes"], [300, "5 minutes"]], get: () => Number(Prefs.get("spDelay")), set: v => Prefs.set("spDelay", v) },
+    ]);
+    this.body.append(el("div", "set-note ch-note t", "leagues — ← → turns one on or off, enter picks your teams"));
+    return [...opts, ...SPORTS_LEAGUES.map(l => {
+      const row = el("div", "opt-row t", `<div class="lab">${esc(l.name)}</div><div class="btn"></div>`);
+      row.league = l; this.showLeague(row); this.body.append(row); return row;
+    })];
+  }
+  showLeague(row) {
+    const on = Sports.has(row.league.id), names = Sports.teams(row.league.id).map(t => t.name);
+    row.querySelector(".btn").textContent = !on ? "off" : !names.length ? "on" : names.length > 3 ? `on · ${names.length} teams` : "on · " + names.join(", ");
+    row.classList.toggle("off", !on);
   }
   // channels: the guide options, then every channel — Enter (or ← →) goes shown → favorite → hidden
   buildChannels() {
@@ -5083,6 +5503,9 @@ class SettingsPage extends Page {
   // ----- focus -----
   paint() {
     this.tabEls.forEach((e, i) => e.classList.toggle("on", i === this.tab));
+    // more tabs than fit: the row slides left so the picked one is always on screen
+    const on = this.tabEls[this.tab], over = !this.strip.isConnected ? 0 : on.offsetLeft + on.offsetWidth + (this.tab < this.tabEls.length - 1 ? 160 : 0) - (this.strip.parentNode.clientWidth - 60);
+    this.strip.style.translate = `${-Math.max(0, over)}px 0`;
     this.root.classList.toggle("head", this.zone === "head");
     (this.items || []).forEach((e, i) => e.classList.toggle("focus", this.zone === "body" && i === this.f));
     this.scrollBody();
@@ -5159,6 +5582,10 @@ class SettingsPage extends Page {
     const it = this.items[this.f];
     if (it && it.chId && (k === "left" || k === "right" || k === "ok")) { this.cycleChannel(it, k === "left" ? -1 : 1); return true; }
     if (!it && (k === "left" || k === "right" || k === "ok" || k === "down")) return true; // (a tab still loading)
+    if (it && it.league) { // sports: ← → on / off, Enter opens its teams
+      if (k === "left" || k === "right") { Sports.setLeague(it.league.id, !Sports.has(it.league.id)); this.showLeague(it); return true; }
+      if (k === "ok") { go(teamsPage(it.league)); return true; }
+    }
     if (it && it.menuId) { // hub menu rows
       if (k === "left" || k === "right") { this.moveMenu(it.menuId, k === "left" ? -1 : 1); return true; }
       if (k === "ok") { this.toggleMenu(it.menuId); return true; }
@@ -5640,6 +6067,10 @@ async function tuneChannel(q) {
   const chans = await channelList();
   const ch = chans.find(c => c.number && norm(c.number) === norm(q)) || bestMatch(chans, q, c => c.name);
   if (!ch) throw new Error(`channel ${q} not found`);
+  return tuneTo(ch);
+}
+async function tuneTo(ch) {
+  const chans = await channelList();
   const g = new GuidePage(); // used as the channel list / listings holder for the player
   g.channels = channelsWith(chans, ch);
   await settled();
@@ -5721,7 +6152,7 @@ async function runAction(action) {
     previousmenu: "back", close: "back", playpause: "play", pause: "play", play: "play", stop: "stop" }[a];
   if (key) { handle(key, false); return true; }
   if (a === "pageup" || a === "pagedown") { for (let i = 0; i < 5; i++) handle(a === "pageup" ? "up" : "down", true); return true; }
-  if (a === "fullscreen") return showPlayer();
+  if (a === "fullscreen") { if (p instanceof LivePage && p.scores) { p.scOff = true; p.closeScores(); } return showPlayer(); }
   if (a === "mute") { Volume.muted = !Volume.muted; Volume.apply(); return true; }
   if (["fastforward", "stepforward", "rewind", "stepback"].includes(a)) {
     const fwd = a === "fastforward" || a === "stepforward";
@@ -5831,6 +6262,31 @@ const RPC = {
     Live.stop(); Player.stop();
     toast("opening youtube…");
     return { ok: true };
+  },
+  // "show scores": beside what you're watching, or the scores page from the menus
+  "Sports.Show": async () => {
+    if (!Sports.on) return { error: "Turn on a league in settings, sports, first." };
+    await settled();
+    if (top() instanceof LivePage) { if (Dual.on) return { error: "Close picture in picture first." }; top().openScores(); return { ok: true, where: "player" }; }
+    if (!top().isScores) await openSection("scores");
+    return { ok: true, where: "page" };
+  },
+  "Sports.Hide": async () => {
+    await settled();
+    const p = top();
+    if (p.scores) { p.scOff = true; p.closeScores(); } else if (p.isScores) back();
+    return { ok: true };
+  },
+  // "what's the score?" / "what's the bears score?": the games as plain facts, the assistant words them
+  "Sports.Get": async p => {
+    if (!Sports.on) return { error: "Turn on a league in settings, sports, first." };
+    await Sports.refresh();
+    if (Sports.error) return { error: "I can't reach the scores right now." };
+    const q = norm(p.team || ""), all = Sports.sort(Sports.leagues().flatMap(l => Sports.gamesOf(l.id)));
+    const has = t => [t.name, t.full].some(n => norm(n) === q) || norm(t.full).endsWith(q) || norm(t.full).startsWith(q);
+    const list = q ? all.filter(g => has(g.home) || has(g.away)) : Sports.games();
+    const say = t => ({ name: t.name, score: t.score });
+    return { mine: Sports.anyTeams, games: list.slice(0, 8).map(g => ({ league: g.league, state: g.off ? "off" : g.state, when: Sports.when(g), away: say(g.away), home: say(g.home) })) };
   },
   "Guide.Refresh": () => GuideFeed.push(),
   "Guide.ShowResults": p => showGuideResults(p), // the assistant's answer to "is football on?", as a list
@@ -6499,6 +6955,7 @@ go(new Home());
     else if (menuItems().includes(where)) await openSection(where);
   } catch {}
 })();
+Sports.start(); // scores on screen stay fresh
 VoiceLink.start(); // voice commands from the assistant
 GuideFeed.start(); // guide copy for "what's on" questions
 if (location.protocol !== "file:") Tube.account().catch(() => {}); // signed in to a youtube account? (adds subscriptions etc.)

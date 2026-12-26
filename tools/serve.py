@@ -11,6 +11,7 @@ What it does
     them out and sends back the answer. Guide.Search is answered here, from a copy of the guide the
     app keeps up to date.
   * YouTube: remembers where VacuumTube.exe is and starts it full screen when the app asks.
+    While it's the window in front, voice and hand gestures control it (see vacuumtube.py).
   * Voice assistant: if its folder is set, starts it (and its mic listener) along with the helper.
   * Lyrics: reads a song's .lrc file for the app when Emby keeps the music on this PC.
 
@@ -25,6 +26,7 @@ Safety
   * "Sign in to youtube" opens only YouTube's own Google sign-in page, in the app's Edge profile.
   * YouTube "enter this code" sign-in: the long-lived pass stays in tools/apps.json; the app gets
     only short-lived, read-only access to your YouTube (subscriptions, playlists, likes).
+  * Sports scores: fetches only ESPN's public score and team pages, for the leagues you turn on.
   * The guide copy (tools/guide_cache.json) holds listings only — never your Emby sign-in.
   * Radio artist pictures: your fanart.tv key stays in tools/apps.json and is only sent to
     fanart.tv; only artist names go to MusicBrainz and Deezer. tools/artist_art.json keeps the
@@ -44,6 +46,8 @@ import threading
 import time
 from datetime import datetime
 from urllib.parse import urlparse
+
+import vacuumtube  # voice and gestures while VacuumTube is on screen
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.normpath(os.path.join(HERE, "..", "app"))
@@ -620,6 +624,14 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 return self.send_json({"text": None})
             with open(file, "r", encoding="utf-8-sig", errors="replace") as f:
                 return self.send_json({"text": f.read()})
+        if path == "/sports":
+            # one of ESPN's public score or team pages (see sports_page)
+            if not self.trusted():
+                return self.send_json({"error": "not allowed"}, 403)
+            from urllib.parse import parse_qs
+            got = parse_qs(urlparse(self.path).query)
+            data = sports_page((got.get("page") or [""])[0], (got.get("all") or [""])[0])
+            return self.send_json(data if data is not None else {"error": "unavailable"}, 200 if data is not None else 502)
         if path == "/art/artist":
             # radio: big pictures of the artist playing (see artist_pictures)
             if not self.trusted():
@@ -762,7 +774,10 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         if not isinstance(params, dict):
             params = {}
         try:
-            if method == "Guide.Search":
+            in_youtube = vacuumtube.handle(method, params)
+            if in_youtube is not vacuumtube.NOT_MINE:
+                result = in_youtube
+            elif method == "Guide.Search":
                 result = guide_search(params)
             elif method == "Application.LaunchVacuumTube" and not BRIDGE.connected():
                 result = launch_vacuumtube()  # works even if the app page isn't open
@@ -783,7 +798,27 @@ def launch_vacuumtube():
         flags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
     proc = subprocess.Popen([exe, "--fullscreen"], cwd=os.path.dirname(exe), creationflags=flags, close_fds=True)
     threading.Thread(target=bring_to_front, args=(proc.pid,), daemon=True).start()
+    vacuumtube.opened()
     return {"ok": True}
+
+
+# ---------------------------------------------------------------- sports scores
+# ESPN's public scoreboard pages (no account, no key). The app asks through here because ESPN only
+# sometimes lets a web page read them directly. Nothing about you is sent, only which league.
+def sports_page(page, everyone=""):
+    """page: "football/nfl/scoreboard" or ".../teams"; everyone: a college group number for every game, not only ranked teams."""
+    import urllib.request
+    if not re.fullmatch(r"(football|basketball|baseball|hockey|soccer)/[a-z0-9.-]{2,40}/(scoreboard|teams)", page):
+        return None
+    query = "?limit=1000" if page.endswith("/teams") else f"?groups={everyone}&limit=400" if re.fullmatch(r"\d{1,3}", everyone) else ""
+    req = urllib.request.Request("https://site.api.espn.com/apis/site/v2/sports/" + page + query,
+                                 headers={"User-Agent": "Mozilla/5.0"})
+    try:
+        with urllib.request.urlopen(req, timeout=12) as r:
+            data = json.loads(r.read(16 * 1024 * 1024))
+        return data if isinstance(data, dict) else None
+    except (OSError, ValueError):
+        return None
 
 
 # ---------------------------------------------------------------- youtube "enter this code" sign-in
