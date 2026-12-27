@@ -801,6 +801,9 @@ html.native .vlayer, html.native .vlayer.multi, html.native .lv-video, html.nati
 /* no clock over full screen playback (the "fullplay" class is set by app.js when the tv or now playing screen is up) */
 #clock { transition: opacity 400ms; }
 #stage.fullplay #clock { opacity: 0; }
+/* …except while the info or the controls are up. A score pop-up or the scores along the top need that corner */
+#stage.fullplay:has(.live-page.osdup):not(:has(.sc-pop, .sc-panel.top)) #clock { opacity: 1; color: #fff; text-shadow: 0 2px 12px rgba(0,0,0,.9); }
+#stage.fullplay:has(.sc-panel.side) #clock { right: 566px; } /* scores beside the picture: the clock sits left of them */
 
 /* mouse pointer hidden after 3 seconds without movement (app.js: pointerIdle) */
 html.nopointer, html.nopointer * { cursor: none !important; }

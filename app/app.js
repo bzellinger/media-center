@@ -24,9 +24,16 @@ addEventListener("resize", fit); fit();
 const el = (tag, cls, html) => {
   const e = document.createElement(tag);
   if (cls) e.className = cls;
-  if (html != null) e.innerHTML = html;
+  if (html != null) e.innerHTML = SAY.test(cls || "") ? say(html) : html;
   return e;
 };
+// Messages and notes are written in small letters in this file; say() gives them normal capitals when they're
+// shown: the start of every sentence, and names. (Titles, tabs and buttons are all capitals: styles.css does that.)
+const SAY = /^(set-note|list-msg|sc-none|ph-note|ytc-how|lib none|gd-cell empty)\b/; // pieces that only ever hold our own words
+const NAMES = Object.fromEntries("Emby YouTube VacuumTube SmartTube Google Deezer TV API PC ID OK I README Shield Pacific RadioTunes JazzRadio RockRadio ZenRadio DI.FM NFL NBA WNBA MLB NHL MLS NWSL PGA".split(" ").map(n => [n.toLowerCase(), n]));
+const NAMES_RE = new RegExp(`(?<![\\w./&])(${Object.keys(NAMES).map(n => n.replace(".", "\\.")).join("|")})(?![\\w/]|\\.[a-z])`, "g"); // (not inside an address like youtube.com)
+const say = s => String(s == null ? "" : s).replace(NAMES_RE, n => NAMES[n]).replace(/alt\+f4/g, "Alt+F4").replace(/media center/g, "Media Center")
+  .replace(/^(\s*)([a-z])/, (m, a, b) => a + b.toUpperCase()).replace(/([.!?]\s+|<br>\s*)([a-z])/g, (m, a, b) => a + b.toUpperCase());
 const esc = s => String(s == null ? "" : s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const fmt = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
@@ -133,7 +140,7 @@ let toastTimer = null;
 function toast(text) {
   let t = document.getElementById("toast");
   if (!t) { t = el("div", "toast"); t.id = "toast"; $stage.append(t); }
-  t.textContent = text;
+  t.textContent = say(text);
   t.classList.add("on");
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => t.classList.remove("on"), 3200);
@@ -780,7 +787,7 @@ const CELL = {
 // a person in a cast list: the artist's round photo, with the part they played underneath
 CELL.person = p => {
   const t = CELL.artist(p);
-  t.append(el("div", "rl", esc(p.role || "")));
+  t.append(el("div", "rl", esc(say(p.role))));
   return t;
 };
 
@@ -788,7 +795,7 @@ const listView = (itemH, row) => (items, focus) => List({ items, itemH, row, foc
 const albumGrid = (items, focus) => Grid({ items, cols: 7, w: 220, h: 220, cell: CELL.album, focus });
 const artistGrid = (items, focus) => Grid({ items: items.filter(a => !a.letter), cols: 7, w: 220, h: 276, gap: 30, cell: CELL.artist, focus });
 // home videos & pictures: folders, videos and photos (folders carry a folder mark; videos their length)
-const homeDate = x => x.when ? new Date(x.when).toLocaleDateString([], { year: "numeric", month: "short", day: "numeric" }).toLowerCase() : "";
+const homeDate = x => x.when ? new Date(x.when).toLocaleDateString([], { year: "numeric", month: "short", day: "numeric" }) : "";
 const FOLDER_ICON = `<svg viewBox="0 0 24 24"><path d="M3 6a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>`;
 CELL.media = x => {
   const pic = x.kind === "folder"
@@ -796,7 +803,7 @@ CELL.media = x => {
     : x.thumb || x.img ? imgTag(x.kind === "photo" ? x.img : x.thumb || x.img) : `<span class="noimg"></span>`;
   const sub = x.kind === "folder" ? (x.count ? `${x.count} item${x.count === 1 ? "" : "s"}` : "folder")
     : [homeDate(x), x.kind === "video" && x.runtime ? fmtLong(x.runtime) : ""].filter(Boolean).join(" · ");
-  return el("div", `media ${x.kind}`, `<div class="pic">${pic}${x.kind === "video" && x.runtime ? `<span class="len">${fmt(x.runtime)}</span>` : ""}</div><div class="mcap"><b>${esc(x.title)}</b><span>${esc(sub)}</span></div>`);
+  return el("div", `media ${x.kind}`, `<div class="pic">${pic}${x.kind === "video" && x.runtime ? `<span class="len">${fmt(x.runtime)}</span>` : ""}</div><div class="mcap"><b>${esc(x.title)}</b><span>${esc(say(sub))}</span></div>`);
 };
 ROW.media = x => el("div", `r-media ${x.kind}`, `<div class="pic">${x.kind === "folder" ? FOLDER_ICON : x.thumb || x.img ? imgTag(x.kind === "photo" ? x.img : x.thumb || x.img) : ""}</div><div class="tx"><div class="t1">${esc(x.title)}</div><div class="t2 sc">${
   esc(x.kind === "folder" ? (x.count ? `folder · ${x.count} items` : "folder") : [homeDate(x), x.kind === "video" && x.runtime ? fmtLong(x.runtime) : "", x.played ? "watched" : x.resume > 60 ? "in progress" : ""].filter(Boolean).join(" · "))}</div></div>`);
@@ -808,8 +815,8 @@ ROW.video = v => el("div", "r-video", `${v.img ? imgTag(v.img, "pt") : `<div cla
 function airDay(t) {
   const d = new Date(t), today = new Date(); today.setHours(0, 0, 0, 0);
   const days = Math.floor((d - today) / 864e5);
-  return days <= 0 ? "today" : days === 1 ? "tomorrow" : days < 7 ? d.toLocaleDateString([], { weekday: "short" }).toLowerCase()
-    : d.toLocaleDateString([], { month: "short", day: "numeric" }).toLowerCase();
+  return days <= 0 ? "today" : days === 1 ? "tomorrow" : days < 7 ? d.toLocaleDateString([], { weekday: "short" })
+    : d.toLocaleDateString([], { month: "short", day: "numeric" });
 }
 function airText(p) {
   const now = Date.now();
@@ -819,7 +826,7 @@ function airText(p) {
 const progWhere = p => [airText(p), p.ch && p.ch.name, p.airings > 1 ? `+${p.airings - 1} more` : ""].filter(Boolean).join(" · ");
 const progRec = p => !!(p.timerId || p.anyRec || p.seriesTimerId);
 CELL.program = p => el("div", "poster", `${p.img ? imgTag(p.img) : `<div class="noimg">${esc(p.title)}</div>`}${progRec(p) ? `<span class="recmark"></span>` : ""}` +
-  `<div class="tcap"><b>${esc(progTitle(p))}</b><span>${esc(progWhere(p))}</span></div>`);
+  `<div class="tcap"><b>${esc(progTitle(p))}</b><span>${esc(say(progWhere(p)))}</span></div>`);
 ROW.program = p => el("div", "r-detail r-program", `<div class="tx"><div class="t1">${esc(progTitle(p))}${progRec(p) ? ` <span class="recdot">●</span>` : ""}</div>` +
   `<div class="t2 sc">${esc([progWhere(p), !p.isMovie && p.ep ? p.ep : "", p.isNew ? "new" : ""].filter(Boolean).join(" · "))}</div></div>`);
 
@@ -935,7 +942,7 @@ function videoMeta(v) {
 }
 function videoInfoHtml(v) {
   if (!v) return "";
-  const genres = (v.genres || []).slice(0, 3).join(" · ").toLowerCase();
+  const genres = (v.genres || []).slice(0, 3).join(" · ");
   return `<div class="vi-t">${esc(videoTitle(v))}</div><div class="vi-m sc">${esc(videoMeta(v))}</div>` +
     `<div class="vi-o">${esc(v.overview || "")}</div>${genres ? `<div class="vi-g">${esc(genres)}</div>` : ""}`;
 }
@@ -982,7 +989,7 @@ function Showcase({ items, size, focus = 0, height = 760 }) {
 
 // Wall: wide scene pictures in a grid (the backdrop, or the episode still, instead of the tall poster).
 CELL.wall = v => el("div", "wall", `${v.backdrop || v.thumb || v.img ? imgTag(v.backdrop || v.thumb || v.img) : `<div class="noimg"></div>`}` +
-  `<div class="tcap"><b>${esc(videoTitle(v))}</b><span>${esc(videoMeta(v))}</span></div>`);
+  `<div class="tcap"><b>${esc(videoTitle(v))}</b><span>${esc(say(videoMeta(v)))}</span></div>`);
 function Wall({ items, size, focus = 0 }) {
   const g = { s: { cols: 4, w: 408, h: 230, gap: 24 }, m: { cols: 3, w: 544, h: 306, gap: 28 }, l: { cols: 2, w: 828, h: 466, gap: 36 } }[size] || { cols: 3, w: 544, h: 306, gap: 28 };
   const L = Grid({ items, ...g, cell: CELL.wall, focus });
@@ -1140,7 +1147,7 @@ class Home extends Page {
       return list.slice(0, 5).map(x => {
         const name = x.rec ? x.title : x.type === "Episode" && x.seriesName ? x.seriesName : x.title;
         const sub = x.rec ? (x.recording ? "recording now" : x.ep || x.channel) : x.artist && !x.type ? x.artist.name : x.type === "Episode" ? `s${x.season || "?"} e${x.episode || "?"}` : x.year;
-        const t = el("div", "qp-tile t", `${x.type ? imgTag(x.thumb || x.img || cover(x)) : coverTag(x)}<div class="cap">${esc(lower(name))}<span>${esc(lower(sub))}</span></div>`);
+        const t = el("div", "qp-tile t", `${x.type ? imgTag(x.thumb || x.img || cover(x)) : coverTag(x)}<div class="cap">${esc(name)}<span>${esc(sub)}</span></div>`);
         t.item = x; row.append(t); return t;
       });
     });
@@ -2178,7 +2185,7 @@ function SearchView(items, focus) {
   const row = x => {
     if (!x.search) return el("div", "r-recent", `<span class="ic">↺</span><span class="t1">${esc(x.q)}</span>`);
     const r = el("div", "r-search", `<span class="ic">⌕</span>`);
-    input = el("input", "yt-q"); Object.assign(input, { type: "text", placeholder: "search youtube", spellcheck: false, autocomplete: "off", tabIndex: -1 });
+    input = el("input", "yt-q"); Object.assign(input, { type: "text", placeholder: "Search YouTube", spellcheck: false, autocomplete: "off", tabIndex: -1 });
     input.addEventListener("keydown", e => {
       if (e.key === "Enter") { e.preventDefault(); e.stopPropagation(); const q = input.value; input.blur(); ytSearch(q); }
       else if (e.key === "Escape" || e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); e.stopPropagation(); input.blur(); }
@@ -2517,8 +2524,8 @@ class VideoPage extends Page {
     const pic = ep ? (v.thumb || v.img) : v.img;
     if (pic) { const p = el("img", "vid-art flip"); p.src = pic; p.alt = ""; r.append(p); }
     const info = el("div", "vid-info");
-    info.append(el("div", "overview t", esc(v.overview || "no description.")));
-    if (v.genres && v.genres.length) info.append(el("div", "genres t", esc(v.genres.slice(0, 4).join(" · ").toLowerCase())));
+    info.append(el("div", "overview t", esc(v.overview || "No description.")));
+    if (v.genres && v.genres.length) info.append(el("div", "genres t", esc(v.genres.slice(0, 4).join(" · "))));
     const btns = el("div", "btn-row t");
     this.btnEls = [];
     if (v.resume > 60) this.btnEls.push(el("div", "btn", `resume ${fmtLong(v.resume)}`));
@@ -2616,7 +2623,7 @@ const HALF = 30 * 60e3, HOUR = 60 * 60e3;
 const G = { rowH: 92, rows: 6, hourPx: 468, span: 3 * HOUR, ahead: 12 * HOUR }; // sizes must match the .gd-* styles
 const gx = ms => ms / HOUR * G.hourPx;
 const progTitle = p => p.title + (p.isMovie && p.year ? ` (${p.year})` : ""); // "Spaceballs (1987)"
-const clock12 = t => new Date(t).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }).toLowerCase();
+const clock12 = t => new Date(t).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 
 // made-up guide used when not signed in to Emby, so the guide can be tried anywhere
 const SampleGuide = (() => {
@@ -2689,8 +2696,8 @@ class GuidePage extends PivotPage {
     this.gridX.append(this.gridY, this.nowLine); grid.append(this.gridX);
     this.msg = el("div", "gd-msg t");
     r.append(chans, grid, this.msg);
-    if (this.channels === undefined) this.msg.textContent = "loading the guide…";
-    else if (this.channels && !this.live) { this.msg.textContent = "sample guide — sign in to emby in settings to see your channels"; this.msg.classList.add("note"); }
+    if (this.channels === undefined) this.msg.textContent = say("loading the guide…");
+    else if (this.channels && !this.live) { this.msg.textContent = say("sample guide — sign in to emby in settings to see your channels"); this.msg.classList.add("note"); }
     this.renderTimes();
     if (this.channels) this.renderRows();
     this.layout(false);
@@ -2735,9 +2742,9 @@ class GuidePage extends PivotPage {
         .then(c => { this.channels = arrangeChannels(c); }, e => { this.channels = null; this.err = e.message; })
         .then(() => {
           if (!this.el) return;
-          if (!this.channels) { this.msg.textContent = "couldn't load the channels — " + lower(this.err); return; }
-          if (!this.channels.length) { this.msg.textContent = "no live tv channels found on your emby server."; return; }
-          this.msg.textContent = this.live ? "" : "sample guide — sign in to emby in settings to see your channels";
+          if (!this.channels) { this.msg.textContent = say("couldn't load the channels — " + lower(this.err)); return; }
+          if (!this.channels.length) { this.msg.textContent = say("no live tv channels found on your emby server."); return; }
+          this.msg.textContent = say(this.live ? "" : "sample guide — sign in to emby in settings to see your channels");
           this.msg.classList.toggle("note", !this.live);
           // tv playing? start on that channel (a few rows down, so the ones above it show too)
           // tv off: settings → channels → start on last channel puts the highlight on the one you watched last
@@ -2927,9 +2934,9 @@ class ProgramPage extends Page {
     r.append(pic);
     const info = el("div", "vid-info pg-info");
     if (p && p.ep) info.append(el("div", "pg-ep t", esc(p.ep)));
-    info.append(el("div", "overview t", esc((p && p.overview) || "no description.")));
-    const flags = p ? [p.isNew ? "new" : "", p.isLive ? "live" : "", p.isMovie ? "movie" : "", ...(p.genres || []).slice(0, 3)].filter(Boolean) : [];
-    if (flags.length) info.append(el("div", "genres t", esc(flags.join(" · ").toLowerCase())));
+    info.append(el("div", "overview t", esc((p && p.overview) || "No description.")));
+    const flags = p ? [p.isNew ? "New" : "", p.isLive ? "Live" : "", p.isMovie ? "Movie" : "", ...(p.genres || []).slice(0, 3)].filter(Boolean) : [];
+    if (flags.length) info.append(el("div", "genres t", esc(flags.join(" · "))));
     this.btnRow = el("div", "btn-row t"); info.append(this.btnRow);
     this.renderButtons();
     r.append(info);
@@ -3022,7 +3029,7 @@ const DVR = {
 CELL.rec = x => el("div", "media video rec", `<div class="pic">${x.thumb || x.img ? imgTag(x.thumb || x.img) : `<span class="noimg"></span>`}${
   x.group ? `<span class="len">${x.count} recording${x.count === 1 ? "" : "s"}</span>` : x.recording ? `<span class="len live">rec</span>` : x.runtime ? `<span class="len">${fmtT(x.runtime)}</span>` : ""}${
   !x.group && x.resume && x.runtime ? `<span class="seen"><i style="width:${Math.min(100, x.resume / x.runtime * 100)}%"></i></span>` : ""}</div><div class="mcap"><b>${esc(x.title)}</b><span>${
-  esc(x.group ? (x.newest ? "newest " + ago(x.newest) : "") : [x.ep, x.channel, x.when ? homeDate(x) : "", x.played ? "watched" : ""].filter(Boolean).join(" · "))}</span></div>`);
+  esc(x.group ? (x.newest ? "Newest " + ago(x.newest) : "") : [x.ep, x.channel, x.when ? homeDate(x) : "", x.played ? "watched" : ""].filter(Boolean).join(" · "))}</span></div>`);
 ROW.rec = x => el("div", "r-media video", `<div class="pic">${x.thumb || x.img ? imgTag(x.thumb || x.img) : ""}</div><div class="tx"><div class="t1">${esc(x.ep && !x.group ? `${x.title} · ${x.ep}` : x.title)}</div><div class="t2 sc">${
   esc(x.group ? `${x.count} recordings` : [x.recording ? "recording now" : "", x.channel, x.when ? homeDate(x) : "", x.runtime ? fmtLong(x.runtime) : "", x.played ? "watched" : x.resume > 60 ? "in progress" : ""].filter(Boolean).join(" · "))}</div></div>`);
 VIEW_KINDS.rec = {
@@ -3035,7 +3042,7 @@ VIEW_KINDS.rec = {
 const dayWord = t => {
   const d = new Date(t), today = new Date(); today.setHours(0, 0, 0, 0);
   const diff = Math.round((new Date(d).setHours(0, 0, 0, 0) - today) / 864e5);
-  return diff === 0 ? (d.getHours() >= 17 ? "tonight" : "today") : diff === 1 ? "tomorrow" : d.toLocaleDateString([], { weekday: "long" }).toLowerCase();
+  return diff === 0 ? (d.getHours() >= 17 ? "tonight" : "today") : diff === 1 ? "tomorrow" : d.toLocaleDateString([], { weekday: "long" });
 };
 ROW.timer = t => el("div", "r-media", `<div class="pic">${t.img ? imgTag(t.img) : ""}</div><div class="tx"><div class="t1">${esc(t.title)}${t.ep ? ` · ${esc(t.ep)}` : ""}</div><div class="t2 sc">${
   esc([t.status === "InProgress" ? "recording now" : `${dayWord(t.start)} ${clock12(t.start)}`, t.channel, t.seriesTimerId ? "series" : ""].filter(Boolean).join(" · "))}</div></div>`);
@@ -3919,7 +3926,7 @@ class LivePage extends Page {
     g.ft = Date.now(); g.showTime(g.ft); g.ensurePrograms();
     return done(this.el.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 250, fill: "forwards" }));
   }
-  status(text) { if (this.el) this.q(".lv-status").textContent = text; }
+  status(text) { if (this.el) this.q(".lv-status").textContent = say(text); }
   live(evt) {
     if (evt === "stop") { if (top() === this) back(); return; } // tv stopped (stop button, voice, youtube…): leave the empty screen
     if (evt === "status") { this.status(Dual.on ? "" : Live.statusText); if (!this.swapping) this.fill(); }
@@ -3964,7 +3971,7 @@ class LivePage extends Page {
     this.q(".lv-sub").innerHTML = [p && p.timerId ? `<b class="recdot">● rec</b>` : "", ...[p && p.ep, where, Live.video.paused && Live.active ? "paused" : ""].filter(Boolean).map(esc)].filter(Boolean).join(" · ");
     const rec = this.btnEls.find(b => b.dataset.id === "rec");
     if (rec) { rec.querySelector(".lbl").textContent = p && p.timerId ? "recording" : "record"; rec.classList.toggle("recording", !!(p && p.timerId)); }
-    this.q(".lv-ov div").textContent = (p && p.overview) || "no description.";
+    this.q(".lv-ov div").textContent = (p && p.overview) || "No description.";
     this.q(".lv-times .a").textContent = p ? clock12(p.start) : "";
     this.q(".lv-times .b").textContent = p ? clock12(p.end) : "";
     const pct = p ? Math.min(100, (now - lag * 1000 - p.start) / (p.end - p.start) * 100) + "%" : "0";
@@ -4194,7 +4201,7 @@ class LivePage extends Page {
     if (this.mode !== "hidden") this.setMode("hidden");
     const where = Prefs.get("spSide") === "top" ? "top" : "side";
     this.scAuto = !!auto;
-    const box = this.scores = el("div", `sc-panel ${where}`, `<div class="sc-h">scores</div><div class="sc-list"></div>`);
+    const box = this.scores = el("div", `sc-panel ${where}`, `<div class="sc-h">Scores</div><div class="sc-list"></div>`);
     box.where = where;
     ScorePop.clear();
     if (!auto) this.pickScores();
@@ -4396,7 +4403,7 @@ class VodPage extends LivePage {
     this.q(".lv-ch").textContent = v.rec ? ["recorded", v.channel, v.when ? homeDate(v) : ""].filter(Boolean).join("  ") : ep ? (v.seriesName || "tv shows") : v.home ? ["home video", homeDate(v)].filter(Boolean).join("  ") : ["movie", v.year].filter(Boolean).join("  ");
     this.q(".lv-title").textContent = v.title;
     this.q(".lv-sub").textContent = [v.rec ? v.ep : ep ? `season ${v.season || "?"} · episode ${v.episode || "?"}` : v.rating, v.recording ? "still recording" : "", this.video.paused && this.info ? "paused" : ""].filter(Boolean).join(" · ");
-    this.q(".lv-ov div").textContent = v.overview || "no description.";
+    this.q(".lv-ov div").textContent = v.overview || "No description.";
     this.q(".lv-times .a").textContent = fmtT(pos);
     this.q(".lv-times .b").textContent = d ? "-" + fmtT(Math.max(0, d - pos)) : "";
     qa(this.el, ".lv-bar i").forEach(i => { i.style.width = d ? Math.min(100, pos / d * 100) + "%" : "0"; });
@@ -4713,7 +4720,7 @@ class YtPage extends LivePage {
     this.q(".lv-ch").textContent = v.channel || "youtube";
     this.q(".lv-title").textContent = v.title;
     this.q(".lv-sub").textContent = [v.live ? "live" : "", viewCount(v.views), v.when ? ago(v.when) : "", this.isPaused && this.ready ? "paused" : ""].filter(Boolean).join(" · ");
-    this.q(".lv-ov div").textContent = (v.overview || "no description.").slice(0, 600);
+    this.q(".lv-ov div").textContent = (v.overview || "No description.").slice(0, 600);
     this.q(".lv-times .a").textContent = fmtT(pos);
     this.q(".lv-times .b").textContent = d && !v.live ? "-" + fmtT(Math.max(0, d - pos)) : "";
     qa(this.el, ".lv-bar i").forEach(i => { i.style.width = d && !v.live ? Math.min(100, pos / d * 100) + "%" : "0"; });
@@ -4919,7 +4926,7 @@ const Sports = {
   closeAlert(g) {
     const want = Prefs.get("spClose"), kind = want === "off" ? "" : this.close(g), id = `${g.id} ${kind}`;
     if (!kind || this.told.has(id) || (want === "mine" && !this.mine(g)) || !this.channelOf(g)) return;
-    if (ScorePop.add(g, `close game · ${lower(g.text)}`, true)) this.told.add(id);
+    if (ScorePop.add(g, `close game · ${g.text}`, true)) this.told.add(id);
   },
   // what happened between two reads of a game, in a few words ("" = nothing worth a pop-up)
   change(o, g) {
@@ -4927,13 +4934,13 @@ const Sports = {
     if (g.state === "post") return "final";
     if (g.state !== "in") return "";
     const sport = this.sport(g.l);
-    if (sport === "basketball") return g.pause && !o.pause ? lower(g.text) : ""; // a basket every few seconds: only the breaks
+    if (sport === "basketball") return g.pause && !o.pause ? g.text : ""; // a basket every few seconds: only the breaks
     const said = [];
     for (const side of ["away", "home"]) {
       const n = (Number(g[side].score) || 0) - (Number(o[side].score) || 0); if (n <= 0) continue;
       const kind = sport === "football" ? (n === 1 ? "" : n === 3 ? "field goal" : n >= 6 && n <= 8 ? "touchdown" : `${n} points`) // (the extra point rides along)
         : sport === "baseball" ? (n === 1 ? "run" : `${n} runs`) : n === 1 ? "goal" : `${n} goals`;
-      if (kind) said.push(`${lower(g[side].name)} ${kind}`);
+      if (kind) said.push(`${g[side].name} ${kind}`);
     }
     return said.join(" · ");
   },
@@ -5023,10 +5030,10 @@ const Sports = {
   },
   get error() { const l = this.leagues(); return l.length && l.every(x => (this.data.get(x.id) || {}).error) ? this.data.get(l[0].id).error : ""; },
   when(g) {
-    if (g.off || g.state !== "pre") return lower(g.text);
+    if (g.off || g.state !== "pre") return g.text;
     const d = new Date(g.start), day = Math.round((new Date(d).setHours(0, 0, 0, 0) - new Date().setHours(0, 0, 0, 0)) / 864e5);
-    const name = day === 0 ? "" : day === 1 ? "tomorrow " : lower(d.toLocaleDateString([], { weekday: "short", ...(day > 6 || day < 0 ? { month: "short", day: "numeric" } : {}) })) + " ";
-    return name + (g.tbd ? "time to come" : clock12(g.start));
+    const name = day === 0 ? "" : day === 1 ? "Tomorrow " : d.toLocaleDateString([], { weekday: "short", ...(day > 6 || day < 0 ? { month: "short", day: "numeric" } : {}) }) + " ";
+    return name + (g.tbd ? (name ? "time to come" : "Time to come") : clock12(g.start));
   },
   row(g) {
     const team = (t, other) => `<div class="sg-t${g.state === "post" && other.won ? " lost" : ""}">${teamLogo(t.logo)}<span class="n">${t.rank ? `<small>${t.rank}</small> ` : ""}${esc(t.name)}</span><b>${g.state === "pre" || g.off ? "" : esc(t.score)}</b></div>`;
@@ -5074,7 +5081,7 @@ const ScorePop = {
     const p = top(), one = this.list.shift();
     if (!one) return;
     if (!(p instanceof LivePage) || !p.el || p.scores) { this.list = []; return; }
-    const card = this.el = el("div", "sc-pop", `<div class="sc-pop-h">${esc(one.what)}</div>`), row = Sports.row(one.g);
+    const card = this.el = el("div", "sc-pop", `<div class="sc-pop-h">${esc(say(one.what))}</div>`), row = Sports.row(one.g);
     row.classList.remove("hit"); card.append(row);
     if (p.constructor === LivePage && !Dual.on && row.classList.contains("can")) { this.game = one.g; card.classList.add("can"); }
     this.at = Date.now();
@@ -5310,7 +5317,7 @@ class SettingsPage extends Page {
   makeField(fd, form) {
     const row = el("div", "field t", `<div class="lab">${esc(fd.label)}</div>`);
     const input = el("input", "val");
-    Object.assign(input, { type: fd.secret ? "password" : "text", placeholder: fd.ph || "", value: this.vals[fd.id] || "", tabIndex: -1, spellcheck: false, autocomplete: "off" });
+    Object.assign(input, { type: fd.secret ? "password" : "text", placeholder: say(fd.ph), value: this.vals[fd.id] || "", tabIndex: -1, spellcheck: false, autocomplete: "off" });
     row.append(input); row.input = input; row.fd = fd;
     // keep the value however it got there: typing, mouse clicks, paste or browser autofill
     input.addEventListener("input", () => { this.vals[fd.id] = input.value; });
@@ -5331,7 +5338,7 @@ class SettingsPage extends Page {
   setStatus(text, kind = "") {
     if (!this.statusEl) return;
     this.statusEl.className = "status t" + (kind ? " " + kind : "");
-    this.statusEl.textContent = text;
+    this.statusEl.textContent = say(text);
   }
   buildEmby() {
     const form = el("div", "form"); this.body.append(form);
@@ -5452,7 +5459,7 @@ class SettingsPage extends Page {
     Apps.call("/apps/fanart").then(st => {
       if (!this.el || !this.vaStatusEl || SETTINGS_TABS[this.tab].build !== "radio") return;
       if (st.server === false) return this.vaStatus("the helper isn't running — start the app with “Start Media Center”", "err");
-      if (st.set && !ffield.input.value) ffield.input.placeholder = "saved — type a new one to replace it";
+      if (st.set && !ffield.input.value) ffield.input.placeholder = "Saved — type a new one to replace it";
       this.vaStatus(st.set ? "a fanart.tv key is saved" : "no fanart.tv key yet — only deezer photos for now", st.set ? "ok" : "");
     });
     return [kfield, ...btns, ffield, ...fbtns];
@@ -5467,7 +5474,7 @@ class SettingsPage extends Page {
     if (!r.ok) return this.vaStatus(r.error || "couldn't save that", "err");
     ArtistArt.forget(); // artists looked up without the key get another try
     this.vals.fanartKey = ""; field.input.value = "";
-    field.input.placeholder = r.set ? "saved — type a new one to replace it" : "your personal api key from fanart.tv";
+    field.input.placeholder = r.set ? "Saved — type a new one to replace it" : "Your personal API key from fanart.tv";
     this.vaStatus(!r.set ? "key removed" : r.checked ? "saved — the key works" : "saved (fanart.tv didn't answer, so it wasn't checked)", r.set ? "ok" : "");
   }
   // one column, read top to bottom: your key (+ premium sign-in), where youtube opens, your account
@@ -5503,8 +5510,8 @@ class SettingsPage extends Page {
     Tube.account().then(st => {
       if (!this.el || !this.vaStatusEl || SETTINGS_TABS[this.tab].build !== "youtube") return;
       if (st.server === false) return this.vaStatus("the helper isn't running — start the app with “Start Media Center”", "err");
-      if (st.client && !fid.input.value) fid.input.placeholder = "saved — type a new one to replace it";
-      if (st.client && !fsec.input.value) fsec.input.placeholder = "saved";
+      if (st.client && !fid.input.value) fid.input.placeholder = "Saved — type a new one to replace it";
+      if (st.client && !fsec.input.value) fsec.input.placeholder = "Saved";
       const b = abtns[1]; b.b = acct(!!st.signed_in); b.textContent = b.b.label;
       this.vaStatus(st.signed_in ? "signed in — your subscriptions are in youtube" : st.client ? "ready — choose “sign in”" : "not set up yet", st.signed_in ? "ok" : "");
     });
@@ -5604,7 +5611,7 @@ class SettingsPage extends Page {
     const e = this.vaStatusEl;
     if (!e) return;
     e.className = "status t" + (kind ? " " + kind : "");
-    e.textContent = text;
+    e.textContent = say(text);
   }
   async saveAssistant() {
     this.vaStatus("saving…");
@@ -5674,9 +5681,9 @@ class SettingsPage extends Page {
     const e = this.statusEl, s = Emby.state;
     if (!e) return;
     e.className = "status t";
-    if (this.msg) { e.textContent = this.msg.text; e.classList.add(this.msg.kind); }
-    else if (Emby.connected) { e.innerHTML = `connected to <b>${esc(s.serverName)}</b> as <b>${esc(s.userName)}</b>`; e.classList.add("ok"); }
-    else e.textContent = "not connected";
+    if (this.msg) { e.textContent = say(this.msg.text); e.classList.add(this.msg.kind); }
+    else if (Emby.connected) { e.innerHTML = `Connected to <b>${esc(s.serverName)}</b> as <b>${esc(s.userName)}</b>`; e.classList.add("ok"); }
+    else e.textContent = "Not connected";
   }
   async loadLibs() {
     const box = this.libsEl;
@@ -5685,7 +5692,7 @@ class SettingsPage extends Page {
     try {
       const libs = await Emby.libraries();
       if (!this.el || box !== this.libsEl) return;
-      const els = libs.map(l => el("div", "lib", `${esc(l.name)}${LIB_TYPE[l.type] && LIB_TYPE[l.type] !== l.name.toLowerCase() ? `<span>${LIB_TYPE[l.type]}</span>` : ""}`));
+      const els = libs.map(l => el("div", "lib", `${esc(l.name)}${LIB_TYPE[l.type] && LIB_TYPE[l.type] !== l.name.toLowerCase() ? `<span>${say(LIB_TYPE[l.type])}</span>` : ""}`));
       if (!els.length) els.push(el("div", "lib none", "none found"));
       box.append(...els);
       turnIn(els, 1, { stagger: 50 });
@@ -6308,7 +6315,7 @@ function screenContext() {
     const pick = it || (p instanceof VideoPage ? p.v : null);
     if (pick) out.highlighted = { title: pick.title || pick.name || "", type: pick.type || "", year: pick.year || "", overview: String(pick.overview || "").slice(0, 300) };
   } catch {}
-  const clockAt = s => new Date(Date.now() + s * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }).toLowerCase();
+  const clockAt = s => new Date(Date.now() + s * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
   const vp = p instanceof VodPage || p instanceof YtPage ? p : BgVod.page;
   if (vp) {
     const p = vp, v = p.v, pos = (p instanceof VodPage ? p.video.currentTime : p.pos) || 0, d = p.dur || 0;
@@ -6639,7 +6646,7 @@ const Remote = {
   general(d) {
     const a = d.Arguments || {}, n = d.Name;
     if (n !== "DisplayMessage") { Saver.poke(); Saver.hide(); }
-    if (n === "DisplayMessage") toast(lower(a.Text || a.Header || ""));
+    if (n === "DisplayMessage") toast(a.Text || a.Header || "");
     else if (n === "SetVolume") Volume.set(+a.Volume);
     else if (n === "VolumeUp" || n === "VolumeDown") Volume.set(Volume.level + (n === "VolumeUp" ? 5 : -5));
     else if (n === "ToggleMute" || n === "Mute" || n === "Unmute") { Volume.muted = n === "Mute" ? true : n === "Unmute" ? false : !Volume.muted; Volume.apply(); }
@@ -6859,7 +6866,7 @@ const IdleSaver = {
       this.setBg(c);
       const old = [...body.children];
       old.forEach(o => { o.classList.add("out"); setTimeout(() => o.remove(), 900); });
-      const until = c.until ? "until " + new Date(c.until).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }).toLowerCase() : "";
+      const until = c.until ? (c.info ? "until " : "Until ") + new Date(c.until).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : "";
       const card = el("div", "ib-card");
       card.innerHTML = `<div class="ib-title"></div><div class="ib-label"></div><div class="ib-info"></div><div class="ib-text"></div>`;
       card.querySelector(".ib-title").textContent = c.title;
@@ -6910,7 +6917,7 @@ const IdleSaver = {
       feature.querySelector("img").src = t.querySelector("img").src;
       feature.querySelector(".iw-label").textContent = c.label;
       feature.querySelector(".iw-title").textContent = c.title;
-      const until = c.until ? "until " + new Date(c.until).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }).toLowerCase() : "";
+      const until = c.until ? (c.info ? "until " : "Until ") + new Date(c.until).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : "";
       feature.querySelector(".iw-line").textContent = [c.info, until].filter(Boolean).join(" · ");
       grid.append(feature);
       grid.classList.add("dim");
@@ -6933,7 +6940,7 @@ const IdleSaver = {
 // the bands for the idle screensaver: the same moves as the music one, its own copy
 const IdleBands = Object.assign(Object.create(ZuneSaver), {
   host: null, shot: null, timer: null, angle: null, dir: 1, run: 0, turn: -1,
-  timeText: () => new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }).toLowerCase(),
+  timeText: () => new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }),
 });
 
 /* ============ music screensaver (Zune "now playing" style) ============
