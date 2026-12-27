@@ -102,7 +102,7 @@ const Prefs = {
     idle_movies: true, idle_shows: true, idle_guide: true, idle_recordings: true, idle_music: true, idle_photos: false, guideNums: "on",
     chHidden: [], chFav: [], guideSpan: 3, lastCh: true, startup: "home", clock: "12", textSize: "normal", nextEp: 10, skipBack: 10, skipFwd: 30,
     themes: "video", themeVol: 30,
-    spLeagues: [], spTeams: [], spShow: "ask", spSide: "side", spGames: "mine", spPop: "mine", spDelay: 0 },
+    spLeagues: [], spTeams: [], spShow: "ask", spSide: "side", spGames: "mine", spPop: "mine", spClose: "all", spDelay: 0 },
   load() { try { return { ...this.DEFAULTS, ...(JSON.parse(localStorage.getItem("mc.prefs")) || {}) }; } catch { return { ...this.DEFAULTS }; } },
   get(k) { return this.load()[k]; },
   set(k, v) { try { localStorage.setItem("mc.prefs", JSON.stringify({ ...this.load(), [k]: v })); } catch {} },
@@ -4897,8 +4897,29 @@ const Sports = {
         }
         d.games = next.games; d.shownAt = next.at; news = true;
       }
+      d.games.forEach(g => this.closeAlert(g)); // (what's on screen now, never something in between)
     }
     return news;
+  },
+  // ----- close games: the last minutes of a tight one that's on one of your channels (settings → sports) -----
+  told: new Set(), // each game once, and once more when it goes to overtime
+  // "" = not one, "end" = the last minutes, "extra" = overtime or extra innings
+  close(g) {
+    if (g.state !== "in" || g.held || g.off || g.pause || g.home.score === "" || g.away.score === "") return "";
+    const sport = this.sport(g.l), gap = Math.abs(Number(g.home.score) - Number(g.away.score));
+    const [periods, within, late] = {
+      football: [4, 8, g.clock <= 300],
+      basketball: [g.l === "cbb" ? 2 : 4, 6, g.clock <= 180], // (men's college plays two halves)
+      hockey: [3, 1, g.clock <= 300],
+      baseball: [9, 1, true],
+      soccer: [2, 1, g.clock >= 80 * 60], // (counts up)
+    }[sport];
+    return !(gap <= within) ? "" : g.period > periods ? "extra" : g.period === periods && late ? "end" : "";
+  },
+  closeAlert(g) {
+    const want = Prefs.get("spClose"), kind = want === "off" ? "" : this.close(g), id = `${g.id} ${kind}`;
+    if (!kind || this.told.has(id) || (want === "mine" && !this.mine(g)) || !this.channelOf(g)) return;
+    if (ScorePop.add(g, `close game · ${lower(g.text)}`, true)) this.told.add(id);
   },
   // what happened between two reads of a game, in a few words ("" = nothing worth a pop-up)
   change(o, g) {
@@ -4980,7 +5001,7 @@ const Sports = {
     };
     const off = /POSTPONED|CANCELED|CANCELLED/.test(st.name || "");
     return { id: `${l.id}-${e.id}`, l: l.id, league: l.name, state: st.state || "pre", off, start: Date.parse(e.date) || 0,
-      tbd: c.timeValid === false, text: st.shortDetail || "", pause: /END_PERIOD|HALFTIME/.test(st.name || ""), home: side("home"), away: side("away"),
+      tbd: c.timeValid === false, text: st.shortDetail || "", pause: /END_PERIOD|HALFTIME/.test(st.name || ""), period: Number(e.status && e.status.period) || 0, clock: Number(e.status && e.status.clock) || 0, home: side("home"), away: side("away"),
       tv: [...new Set((c.broadcasts || []).flatMap(b => b.names || []))] };
   },
   // ----- choosing and wording -----
@@ -5009,12 +5030,12 @@ const Sports = {
   },
   row(g) {
     const team = (t, other) => `<div class="sg-t${g.state === "post" && other.won ? " lost" : ""}">${teamLogo(t.logo)}<span class="n">${t.rank ? `<small>${t.rank}</small> ` : ""}${esc(t.name)}</span><b>${g.state === "pre" || g.off ? "" : esc(t.score)}</b></div>`;
-    // where it's on: your own channel when the guide knows, else the networks it's announced for
+    // where it's on: your own channel when the guide knows (in green), else the networks it's announced for
     const ch = this.channelOf(g), on = ch ? this.chName(ch) : g.state !== "post" ? g.tv.slice(0, 2).join(", ") : "";
     const line = `<span class="w">${esc([this.when(g), on].filter(Boolean).join(" · "))}</span>`;
     const go = ch && g.state === "in" ? `<span class="go">enter · watch on ${esc(this.chName(ch))}</span>` : "";
     return el("div", "sgame" + (g.state === "in" ? " live" : "") + (go ? " can" : "") + (Date.now() - (g.hitAt || 0) < 8000 ? " hit" : ""),
-      team(g.away, g.home) + team(g.home, g.away) + `<div class="sg-w sc">${line}${go}</div>`);
+      team(g.away, g.home) + team(g.home, g.away) + `<div class="sg-w sc${ch ? " mine" : ""}">${line}${go}</div>`);
   },
   // ----- keeping what's on screen fresh -----
   start() { setInterval(() => this.tick(), 5000); },
@@ -5022,7 +5043,7 @@ const Sports = {
     const p = top(); if (!p || !p.el || !this.on) return;
     const watching = p instanceof LivePage, always = watching && Prefs.get("spShow") === "always" && !p.scOff;
     // (with a spoiler delay the scores are read all along, so the ones old enough to show are there when you ask)
-    if (!(p.scores || p.isScores || always || (watching && (Prefs.get("spPop") !== "off" || this.delay)))) return;
+    if (!(p.scores || p.isScores || always || (watching && (Prefs.get("spPop") !== "off" || Prefs.get("spClose") !== "off" || this.delay)))) return;
     if (await this.refresh() && top() === p && p.el) { if (p.scores) p.fillScores(); else if (p.isScores) p.freshen(); }
     if (top() !== p || !p.el || !watching) return;
     const live = this.games().some(g => g.state === "in");
@@ -5034,13 +5055,17 @@ const Sports = {
 // enter goes to that game's channel. Nothing pops up while the scores panel is open, or for the game you're watching.
 const ScorePop = {
   list: [], el: null, game: null, at: 0, timer: 0,
-  add(g, what) {
-    const p = top(), pop = Prefs.get("spPop");
-    if (pop === "off" || (pop === "mine" && !Sports.mine(g)) || !(p instanceof LivePage) || p.scores) return;
+  // close: a close game (its own setting). Returns true once the card is on its way.
+  add(g, what, close = false) {
+    const p = top(), pop = close ? "all" : Prefs.get("spPop");
+    if (pop === "off" || (pop === "mine" && !Sports.mine(g)) || !(p instanceof LivePage) || p.scores) return false;
     const ch = Sports.channelOf({ ...g, state: "in" });
-    if (ch && !Dual.on && p.constructor === LivePage && p.ch && p.ch.id === ch.id) return;
-    this.list = [...this.list.filter(x => x.g.id !== g.id), { g, what }].slice(-4);
+    if (ch && !Dual.on && p.constructor === LivePage && p.ch && p.ch.id === ch.id) return false;
+    if (close && ch && Dual.on && Dual.pics().some(x => (Dual.chans[x.i] || {}).id === ch.id)) return false; // (in one of the small pictures)
+    const rest = this.list.filter(x => x.g.id !== g.id), one = { g, what, close };
+    this.list = close ? [one, ...rest].slice(0, 4) : [...rest, one].slice(-4); // (a close game doesn't wait in line)
     if (!this.el) this.next();
+    return true;
   },
   next() {
     clearTimeout(this.timer);
@@ -5055,7 +5080,7 @@ const ScorePop = {
     this.at = Date.now();
     p.el.append(card);
     card.animate([{ opacity: 0, transform: "translateX(120px)" }, { opacity: 1, transform: "none" }], { duration: 480, easing: EASE });
-    this.timer = setTimeout(() => this.next(), 8000);
+    this.timer = setTimeout(() => this.next(), one.close ? 12000 : 8000);
   },
   clear() { clearTimeout(this.timer); this.list = []; if (this.el) this.el.remove(); this.el = this.game = null; },
   // enter while a card is up. Not in its first second: that press was meant for the controls.
@@ -5341,6 +5366,7 @@ class SettingsPage extends Page {
       { label: "scores go", values: () => [["side", "beside the picture"], ["top", "above the picture"]], get: () => Prefs.get("spSide"), set: v => Prefs.set("spSide", v) },
       { label: "games", values: () => [["mine", "my teams only"], ["all", "every game in my leagues"]], get: () => Prefs.get("spGames"), set: v => Prefs.set("spGames", v) },
       { label: "score pop-ups", values: () => [["off", "off"], ["mine", "my teams"], ["all", "every game in my leagues"]], get: () => Prefs.get("spPop"), set: v => Prefs.set("spPop", v) },
+      { label: "close game alerts", values: () => [["off", "off"], ["mine", "my teams"], ["all", "any game on my channels"]], get: () => Prefs.get("spClose"), set: v => Prefs.set("spClose", v) },
       { label: "spoiler delay", values: () => [[0, "off"], [30, "30 seconds"], [60, "1 minute"], [90, "90 seconds"], [120, "2 minutes"], [180, "3 minutes"], [300, "5 minutes"]], get: () => Number(Prefs.get("spDelay")), set: v => Prefs.set("spDelay", v) },
     ]);
     this.body.append(el("div", "set-note ch-note t", "leagues — ← → turns one on or off, enter picks your teams"));

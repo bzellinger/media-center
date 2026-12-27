@@ -995,6 +995,8 @@ html.big-text .vi-o { font-size: 34px; }
 .live-page.sc-side .lv-chnum { right: 614px; }
 .live-page.osdup .sc-panel.side { opacity: .35; }
 .sc-panel { transition: opacity 300ms; }
+/* a game that's on one of your own channels */
+.sgame .sg-w.mine { color: #4be37a; }
 .settings-page .pivot-strip { transition: translate 480ms var(--ease); }
 .sgame.tile { box-sizing: border-box; padding: 12px 16px; }
 .sg-w .go { display: none; }
