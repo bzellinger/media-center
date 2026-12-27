@@ -1006,3 +1006,8 @@ html.big-text .vi-o { font-size: 34px; }
 .sc-pop { position: absolute; right: 48px; top: 48px; width: 440px; z-index: 5; padding: 22px 28px 20px; background: rgba(0,0,0,.86); }
 .sc-pop-h { font-size: 34px; line-height: 40px; font-weight: 300; margin-bottom: 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .sc-pop .sgame { color: var(--fg); }
+
+/* ---------- packages ---------- */
+.r-package .pk-tick { width: 60px; height: 60px; flex: none; border: 3px solid currentColor; border-radius: 50%; display: grid; place-items: center; }
+.r-package .pk-tick svg { width: 34px; height: 34px; fill: none; stroke: currentColor; stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; opacity: 0; }
+.r-package.got .pk-tick svg { opacity: 1; }

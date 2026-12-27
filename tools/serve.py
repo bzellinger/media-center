@@ -653,6 +653,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 return self.send_json({"server": True, "path": p, "ready": bool(p) and os.path.isfile(p)})
             if path == "/apps/assistant/commands":
                 return self.send_json({"server": True, **assistant_commands()})
+            if path == "/apps/assistant/packages":
+                return self.send_json({"server": True, **assistant_packages()})
             if path == "/apps/assistant":
                 folder = load_config().get("assistant", "")
                 return self.send_json({"server": True, "path": folder, "ready": bool(folder),
@@ -709,6 +711,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             cfg["assistant"] = folder
             save_config(cfg)
             return self.send_json({"ok": True, "path": folder})
+        if path == "/apps/assistant/packages":
+            return self.send_json({"server": True, **assistant_packages(self.read_json())})
         if path == "/apps/assistant/start":
             return self.send_json(start_assistant())
         return self.send_json({"error": "not found"}, 404)
@@ -1074,7 +1078,7 @@ def radio_song(url, block):
 # When its folder is set in settings → apps, the helper starts both (in minimized windows)
 # unless they are already running.
 ASSISTANT_FILES = ("app.py", "local_listener_single_whisper.py")
-ASSISTANT_PORT = 5001
+ASSISTANT_PORT = int(os.environ.get("ASSISTANT_PORT") or 5001)
 assistant_lock = threading.Lock()
 
 
@@ -1094,6 +1098,24 @@ def valid_assistant(folder):
 # its folder (private, like the rest of the assistant). Only that one file is read, and only from the
 # assistant folder set in settings → apps. Shape: {"intro": "...", "groups": [{"name", "items": [{"say", "does"}]}]}
 ASSISTANT_COMMANDS_FILE = "what_can_i_say.json"
+
+
+def assistant_packages(body=None):
+    """The packages page: the voice assistant's list of online orders (it reads the emails), and ticking
+    one as received. Only passed along to the assistant on this PC; nothing is kept here."""
+    import urllib.request
+    base = f"http://127.0.0.1:{ASSISTANT_PORT}/packages/"
+    try:
+        if body is None:
+            req = urllib.request.Request(base + "list")
+        else:
+            data = json.dumps({"id": str(body.get("id") or "")[:40], "on": body.get("on") is True}).encode()
+            req = urllib.request.Request(base + "received", data=data, headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=8) as r:
+            got = json.loads(r.read(1024 * 1024))
+        return got if isinstance(got, dict) else {"error": "the assistant's answer couldn't be read"}
+    except (OSError, ValueError):
+        return {"error": "the voice assistant isn't answering"}
 
 
 def assistant_commands():

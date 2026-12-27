@@ -2239,6 +2239,87 @@ async function voiceHelpPage() {
     sections: r.groups.map(g => ({ name: lower(g.name), load: () => g.items, view: listView(116, VOICE_ROW), open: () => {} })),
   });
 }
+/* ============ packages ============
+   "show my packages": the voice assistant's list of online orders (it finds them in the order emails), read
+   through the helper. Enter ticks a package as received, Enter again takes that back. A ticked one stays
+   where it is until the page is closed, so a slip is easy to undo. */
+const PACKAGE_ROW = p => el("div", "r-package" + (p.received ? " got" : ""), `<span class="pk-tick"><svg viewBox="0 0 24 24"><path d="M4 12.5l5.5 5.5L20 6.5"/></svg></span>
+  <div class="tx"><div class="t1">${esc(p.name)}</div>${p.inside ? `<div class="t2">${esc(p.inside)}</div>` : ""}<div class="t2 sc">${esc(p.state)}</div></div>`);
+class PackagesPage extends PivotPage {
+  constructor(tab) {
+    const section = (key, name, empty) => ({ key, name, empty, load: () => this.fetched.then(() => this.sections.find(s => s.key === key).rows.slice()),
+      view: listView(172, PACKAGE_ROW), open: p => this.tick(p), rows: [] });
+    super({ title: "packages", subtitle: "ok marks one received, ok again takes it back", sections: [
+      section("coming", "on the way", "no packages on the way"),
+      section("delivered", "recently delivered", "nothing delivered in the last two weeks")] });
+    this.zone = "list";
+    this.pv = tab === "delivered" ? 1 : 0;
+    this.saving = 0;
+    this.fetched = Apps.call("/apps/assistant/packages").then(r => {
+      if (r.server === false) throw new Error("the helper isn't running, start the app with “Start Media Center”");
+      if (r.error) throw new Error(r.error);
+      if (!r.ready) throw new Error("still reading through your email for orders, try again in a few minutes");
+      this.merge(r);
+    });
+    this.fetched.catch(() => {});
+  }
+  // a new list from the assistant: everything already on the page keeps its place, new packages go at the end
+  merge(r) {
+    const now = new Map([...r.coming, ...r.delivered, ...(r.box ? [r.box] : [])].map(p => [p.id, p]));
+    for (const s of this.sections) {
+      const have = new Set(s.rows.map(p => p.id));
+      s.rows = s.rows.map(p => now.get(p.id) || p).concat(r[s.key].filter(p => !have.has(p.id)));
+    }
+  }
+  show(r) {
+    const before = this.sections.map(s => JSON.stringify(s.rows));
+    this.merge(r);
+    this.sections.forEach((s, i) => {
+      if (s.data === undefined || s.data === null || JSON.stringify(s.rows) === before[i]) return;
+      const same = s.data.length === s.rows.length && s.rows.every((p, n) => p.id === s.data[n].id);
+      const old = this.list, item = old.item, shown = this.el && i === this.pv && !this.lock;
+      if (same) { // only the ticks and words change: the list stays exactly where it is
+        s.rows.forEach((p, n) => { s.data[n] = p; });
+        if (shown) qa(old.el, ".row").forEach((el, n) => {
+          const fresh = PACKAGE_ROW(s.rows[n]);
+          el.innerHTML = fresh.innerHTML; el.classList.toggle("got", !!s.rows[n].received);
+        });
+        return;
+      }
+      s.data = s.rows.slice();
+      if (!shown) return;
+      if (item) this.focus[s.name] = Math.max(0, s.rows.findIndex(p => p.id === item.id));
+      const L = this.makeList();
+      old.el.replaceWith(L.el);
+    });
+  }
+  async tick(p) {
+    if (this.saving) return;
+    this.saving++;
+    const r = await Apps.call("/apps/assistant/packages", { id: p.id, on: !p.received });
+    this.saving--;
+    if (r.server === false || r.error) toast(lower(r.error || "that couldn't be saved"));
+    if (r.coming) this.show(r);
+  }
+  mounted() {
+    super.mounted();
+    this.timer = setInterval(async () => { // marked by voice, or a new email came in
+      if (top() !== this || this.saving || document.hidden) return;
+      const r = await Apps.call("/apps/assistant/packages");
+      if (this.el && !this.saving && r.ready) this.show(r);
+    }, 10000);
+  }
+  unmount() { clearInterval(this.timer); super.unmount(); }
+}
+async function showPackages(tab) {
+  await settled();
+  const p = top();
+  if (p instanceof PackagesPage) {
+    if ((tab === "delivered" ? 1 : 0) !== p.pv) p.pivot(1);
+  } else go(new PackagesPage(tab));
+  return { shown: true };
+}
+
 /* ============ guide answers ============
    When the voice assistant finds several things for "is football on?" or "any christmas movies
    tonight?", it says the first one or two and puts the whole list here. Pick one to watch that
@@ -6305,6 +6386,8 @@ const RPC = {
     return { mine: Sports.anyTeams, games: list.slice(0, 8).map(g => ({ league: g.league, state: g.off ? "off" : g.state, when: Sports.when(g), away: say(g.away), home: say(g.home) })) };
   },
   "Guide.Refresh": () => GuideFeed.push(),
+  "Packages.Show": p => showPackages(p.tab), // "show my packages", "show recent deliveries"
+  "Packages.Hide": async () => { await settled(); if (top() instanceof PackagesPage) back(); return { ok: true }; },
   "Guide.ShowResults": p => showGuideResults(p), // the assistant's answer to "is football on?", as a list
   // picture in picture, same answers as the old hub
   // picture in picture (up to four pictures), same answers as the old hub
