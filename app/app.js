@@ -321,6 +321,81 @@ const Volume = {
   set(n) { this.level = Math.round(clamp(Number(n) || 0, 0, 100)); this.muted = false; this.apply(); return this.level; },
 };
 Volume.apply();
+// Radio is handed to the browser piece by piece: Edge 159 never starts a stream without an end when it's
+// given the address itself (it waits forever, silently), but plays the same sound fed this way.
+const Feed = {
+  ctl: null, url: null,
+  stop() {
+    if (this.ctl) this.ctl.abort();
+    if (this.url) URL.revokeObjectURL(this.url);
+    this.ctl = this.url = null;
+  },
+  start(t) {
+    this.stop();
+    if (!window.MediaSource || !t.stream.includes("/radio/stream?")) { audio.src = t.stream; return; } // without the helper: directly
+    const ctl = this.ctl = new AbortController(), ms = new MediaSource(), mine = () => this.ctl === ctl;
+    audio.src = this.url = URL.createObjectURL(ms);
+    ms.addEventListener("sourceopen", () => this.pump(t, ms, ctl, mine).catch(() => { if (mine()) Dial.again(t, "quiet"); }), { once: true });
+  },
+  async pump(t, ms, ctl, mine) {
+    const r = await fetch(t.stream, { signal: ctl.signal, cache: "no-store" });
+    if (!mine()) return;
+    if (!r.ok) return Dial.again(t, r.status === 502 ? "quiet" : "error"); // (502: the helper couldn't reach the station)
+    let type = (r.headers.get("Content-Type") || "audio/mpeg").split(";")[0].trim().toLowerCase();
+    if (type === "audio/aacp") type = "audio/aac";
+    if (!MediaSource.isTypeSupported(type)) { this.stop(); audio.src = t.stream; if (Player.playing) audio.play().catch(() => {}); return; }
+    const sb = ms.addSourceBuffer(type), reader = r.body.getReader();
+    const settled = () => new Promise(res => sb.addEventListener("updateend", res, { once: true }));
+    const ahead = () => sb.buffered.length ? sb.buffered.end(sb.buffered.length - 1) - audio.currentTime : 0;
+    let any = false;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (!mine()) return;
+      if (done) break;
+      any = true;
+      sb.appendBuffer(value); await settled();
+      if (!mine()) return;
+      if (audio.currentTime > 60 && sb.buffered.length && sb.buffered.start(0) < audio.currentTime - 40) { // what you've heard is let go
+        sb.remove(0, audio.currentTime - 20); await settled();
+      }
+      while (mine() && ahead() > 60) await wait(500); // paused, or far enough ahead
+      if (!mine()) return;
+    }
+    if (any && ms.readyState === "open") ms.endOfStream(); // plays out what's left, then "ended" connects again
+    else Dial.again(t, "quiet");
+  },
+};
+// Radio that goes quiet: a station that connects but sends no sound, stalls or drops is connected again
+// by itself, on its next address. After three goes without any sound it stops and says so.
+const Dial = {
+  WAIT: 8000, TRIES: 3,
+  at: 0, time: 0, since: 0, tries: 0, // at: when sound last moved on; since: when this stretch of sound began
+  fresh() { this.at = Date.now(); this.time = 0; this.since = 0; this.tries = 0; },
+  check(t) { // every 250 ms while a station is on
+    const now = Date.now();
+    if (audio.paused) { this.at = now; return; } // paused from outside the app: leave it be
+    if (audio.currentTime !== this.time) {
+      this.time = audio.currentTime; this.at = now;
+      if (!this.since) this.since = now;
+      if (now - this.since > 10000) this.tries = 0; // playing properly again
+      return;
+    }
+    if (now - this.at > this.WAIT) this.again(t, audio.readyState >= 3 ? "output" : "quiet");
+  },
+  again(t, why) {
+    if (!Player.playing) return;
+    if (++this.tries >= this.TRIES) {
+      Player.stop();
+      return toast(why === "error" ? "this station couldn't be played — check your listen key in settings → radio"
+        : why === "output" ? "the station is arriving but this pc isn't playing sound — check the sound output, or close and reopen the app"
+        : "this station isn't sending any sound right now — try again or pick another");
+    }
+    if (t.alt && t.alt.length) { t.alt.push(t.stream); t.stream = t.alt.shift(); }
+    this.at = Date.now(); this.time = 0; this.since = 0;
+    Feed.start(t);
+    audio.play().catch(() => {});
+  },
+};
 const Player = {
   queue: [], i: 0, pos: 0, playing: false,
   get track() { return this.queue[this.i] || null; },
@@ -329,9 +404,14 @@ const Player = {
   load() {
     const t = this.track;
     this.pos = 0;
+    Dial.fresh();
+    Feed.stop();
     if (t && t.stream) {
-      audio.src = t.stream;
-      if (this.playing) audio.play().catch(err => toast(`couldn't play this ${t.live ? "station" : "song"} — ` + lower(err.message)));
+      if (t.live) Feed.start(t); else audio.src = t.stream;
+      if (this.playing) audio.play().catch(err => {
+        if (err.name === "AbortError" || t.live) return; // stopped or changed before it began: nothing went wrong (a station: Dial sees to it)
+        toast("couldn't play this song — " + lower(err.message));
+      });
     } else { audio.pause(); audio.removeAttribute("src"); }
     Radio.watch(t); // radio: keep the song / artist / cover up to date
   },
@@ -339,6 +419,7 @@ const Player = {
   toggle() {
     if (!this.track) return;
     this.playing = !this.playing;
+    Dial.at = Date.now(); // (the time spent paused isn't silence)
     if (this.track.stream) { if (this.playing) audio.play().catch(() => {}); else audio.pause(); }
     emit("state");
   },
@@ -346,6 +427,7 @@ const Player = {
   stop() {
     if (!this.track) return;
     this.queue = []; this.i = 0; this.pos = 0; this.playing = false;
+    Feed.stop();
     audio.pause(); audio.removeAttribute("src"); audio.load();
     Radio.watch(null);
     emit("stop");
@@ -357,18 +439,18 @@ const Player = {
     this.i = (this.i - 1 + this.queue.length) % this.queue.length; this.load(); emit("track", -1);
   },
 };
-audio.addEventListener("ended", () => Player.next());
+audio.addEventListener("ended", () => { const t = Player.track; if (t && t.live) Dial.again(t, "quiet"); else Player.next(); }); // (a station that drops: back to it, not on to the next one)
 audio.addEventListener("error", () => {
   const t = Player.track;
   if (!t || !t.stream || !audio.src) return;
-  // radio: try the station's other stream addresses before giving up
-  if (t.live && t.alt && t.alt.length) { t.stream = t.alt.shift(); audio.src = t.stream; if (Player.playing) audio.play().catch(() => {}); return; }
-  toast(t.live ? "this station couldn't be played — check your listen key in settings → radio" : "this song couldn't be streamed from emby");
+  if (t.live) return Dial.again(t, "error"); // radio: the station's other addresses before giving up
+  toast("this song couldn't be streamed from emby");
 });
 function emit(evt, arg) { const p = top(); if (p && p.el) p.player(evt, arg); }
 setInterval(() => {
   const t = Player.track;
   if (!Player.playing || !t) return;
+  if (t.live) { Dial.check(t); if (Player.track !== t) return; }
   if (t.stream) Player.pos = audio.currentTime || 0;
   else { Player.pos += 0.25; if (Player.pos >= t.dur) return Player.next(); }
   emit("tick");
@@ -1708,14 +1790,15 @@ const Radio = {
   // Through the helper, the station is passed along by it so the song name arrives the moment a
   // song changes (opened without the helper, it plays directly and falls back to slower checks).
   track(st) {
-    const k = encodeURIComponent(this.key), host = `prem1.${st.net.domain}`, key = encodeURIComponent(st.key);
+    const k = encodeURIComponent(this.key), key = encodeURIComponent(st.key);
+    const on = server => via(`http://${server}.${st.net.domain}/${key}?${k}`); // prem4 and prem1 are the ones in the networks' own playlists
     const via = location.protocol.startsWith("http") ? u => HELPER + "/radio/stream?url=" + encodeURIComponent(u) : u => u;
     return {
       id: `radio:${st.net.id}:${st.id}`, title: st.title, live: true, station: st, dur: 0,
       artist: { name: st.net.name, hue: st.hue, photo: st.img },
       album: { id: `radio:${st.id}`, title: st.title, hue: st.hue, img: st.img, imgs: [st.img] },
-      stream: via(`http://${host}/${key}?${k}`),
-      alt: [via(`http://${host}/${key}?listen_key=${k}`), via(`http://prem2.${st.net.domain}/${key}?${k}`)],
+      stream: on("prem4"),
+      alt: [on("prem1"), on("prem2")],
     };
   },
   history(t) { // the station's most recent songs, newest first (with artwork)
