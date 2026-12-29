@@ -1790,7 +1790,7 @@ const Radio = {
   // Through the helper, the station is passed along by it so the song name arrives the moment a
   // song changes (opened without the helper, it plays directly and falls back to slower checks).
   track(st) {
-    const k = encodeURIComponent(this.key), key = encodeURIComponent(st.key);
+    const k = encodeURIComponent(this.key), key = (st.net.id === "zenradio" ? "zr" : "") + encodeURIComponent(st.key); // (zenradio's stations all have "zr" in front on the servers)
     const on = server => via(`http://${server}.${st.net.domain}/${key}?${k}`); // prem4 and prem1 are the ones in the networks' own playlists
     const via = location.protocol.startsWith("http") ? u => HELPER + "/radio/stream?url=" + encodeURIComponent(u) : u => u;
     return {
