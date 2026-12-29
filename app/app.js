@@ -338,6 +338,8 @@ const Feed = {
     ms.addEventListener("sourceopen", () => this.pump(t, ms, ctl, mine).catch(() => { if (mine()) Dial.again(t, "quiet"); }), { once: true });
   },
   async pump(t, ms, ctl, mine) {
+    await Radio.locate(t);
+    if (!mine()) return;
     const r = await fetch(t.stream, { signal: ctl.signal, cache: "no-store" });
     if (!mine()) return;
     if (!r.ok) return Dial.again(t, r.status === 502 ? "quiet" : "error"); // (502: the helper couldn't reach the station)
@@ -1800,6 +1802,23 @@ const Radio = {
       stream: on("prem4"),
       alt: [on("prem1"), on("prem2")],
     };
+  },
+  // di.fm and radiotunes: the station's real address comes from the network's own playlist when it's played
+  // (their 320k streams, and some radiotunes stations share a plain name with a different di.fm one).
+  // No answer: the plain address, as before.
+  async locate(t) {
+    if (t.located || !["di", "radiotunes"].includes(t.station.net.id)) return;
+    t.located = true;
+    const text = await fetch(`https://listen.${t.station.net.domain}/premium_high/${encodeURIComponent(t.station.key)}.pls`, { signal: AbortSignal.timeout(3000) })
+      .then(r => r.ok ? r.text() : "").catch(() => "");
+    const m = /^File1=https?:\/\/[^/\s]+\/([\w-]+)/m.exec(text);
+    if (!m) { t.located = false; return; } // (asked again next time)
+    const move = s => {
+      const u = new URL(new URL(s, location.href).searchParams.get("url"));
+      u.pathname = "/" + m[1];
+      return HELPER + "/radio/stream?url=" + encodeURIComponent(u.href);
+    };
+    t.stream = move(t.stream); t.alt = t.alt.map(move);
   },
   history(t) { // the station's most recent songs, newest first (with artwork)
     return fetch(`https://api.audioaddict.com/v1/${t.station.net.id}/track_history/channel/${t.station.id}?_=${Date.now()}`, { cache: "no-store" })
