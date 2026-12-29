@@ -1782,7 +1782,9 @@ const Radio = {
         raw = saved.list; // offline: an older list is better than none
       }
     }
-    const list = raw.map(c => ({
+    // stations the network has retired stay in its list with an X in front ("XSka") and can't be played (a real "Xmas" stays)
+    const retired = c => /^X\p{Lu}/u.test(c.name) && !/^xmas/i.test(c.name);
+    const list = raw.filter(c => !retired(c)).map(c => ({
       id: c.id, key: c.key, title: c.name, desc: c.desc, net,
       img: this.img(c.art, 400), hue: Emby.hashHue(c.name), radio: true,
     })).sort((a, b) => a.title.localeCompare(b.title));
